@@ -1,0 +1,33 @@
+{
+  "manifest_version": 3,
+  "name": "Lenden Extensive Loan Analyser Tool",
+  "version": "1.0.0",
+  "description": "Track, analyze, and manage LenDenClub P2P loans, EMIs, and borrower insights locally with Gmail sync.",
+  "permissions": [
+    "storage",
+    "alarms",
+    "identity"
+  ],
+  "host_permissions": [
+    "https://gmail.googleapis.com/*",
+    "https://www.googleapis.com/*"
+  ],
+  "oauth2": {
+    "client_id": "635951552606-mti6ofihdputftov0vigc3r46vluglm6.apps.googleusercontent.com",
+    "scopes": [
+      "https://www.googleapis.com/auth/gmail.readonly",
+      "https://www.googleapis.com/auth/drive.file"
+    ]
+  },
+  "action": {
+    "default_popup": "popup.html",
+    "default_icon": "icon.png"
+  },
+  "background": {
+    "service_worker": "background.js"
+  },
+  "options_ui": {
+    "page": "dashboard.html",
+    "open_in_tab": true
+  }
+}

@@ -1,0 +1,235 @@
+<!DOCTYPE html>
+<html lang="en">
+
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+    <title>Lenden Extensive Loan Analyser Tool - Dashboard</title>
+    <style>
+        :root {
+            --bg: #f7f7f5;
+            --card: #fff;
+            --tx: #1c1c1a;
+            --mut: #6b6b66;
+            --bd: #dcdcd6;
+            --hd: #eef0f4;
+            --tot: #e3f1e8;
+            --ac: #1d5fd1;
+            box-sizing: border-box
+        }
+
+        @media (prefers-color-scheme:dark) {
+            :root:not([data-theme="light"]) {
+                --bg: #181816;
+                --card: #222220;
+                --tx: #ecece8;
+                --mut: #9a9a94;
+                --bd: #3a3a36;
+                --hd: #2c2e33;
+                --tot: #1f3a2a;
+                --ac: #6ea2ff;
+                color-scheme: dark
+            }
+        }
+
+        body {
+            margin: 0;
+            background: var(--bg);
+            color: var(--tx);
+            font: 14px/1.45 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+            padding: 20px
+        }
+
+        h1 {
+            font-size: 22px;
+            margin: 0 0 4px
+        }
+
+        h2 {
+            font-size: 16px;
+            margin: 28px 0 4px
+        }
+
+        p.s {
+            color: var(--mut);
+            margin: 0 0 16px
+        }
+
+        .bar {
+            display: flex;
+            flex-wrap: wrap;
+            gap: 14px;
+            align-items: center;
+            background: var(--card);
+            border: 1px solid var(--bd);
+            border-radius: 10px;
+            padding: 14px
+        }
+
+        label {
+            display: flex;
+            gap: 6px;
+            align-items: center
+        }
+
+        input[type=date],
+        input[type=file] {
+            font: inherit;
+            color: var(--tx)
+        }
+
+        .cards {
+            display: flex;
+            flex-wrap: wrap;
+            gap: 10px;
+            margin: 16px 0
+        }
+
+        .card {
+            background: var(--card);
+            border: 1px solid var(--bd);
+            border-radius: 10px;
+            padding: 12px 16px;
+            min-width: 160px
+        }
+
+        .card b {
+            display: block;
+            font-size: 18px
+        }
+
+        .card span {
+            color: var(--mut);
+            font-size: 12px
+        }
+
+        .wrap {
+            overflow: auto;
+            max-height: 65vh;
+            border: 1px solid var(--bd);
+            border-radius: 10px;
+            background: var(--card)
+        }
+
+        table {
+            border-collapse: separate;
+            border-spacing: 0;
+            font-variant-numeric: tabular-nums;
+            white-space: nowrap
+        }
+
+        th,
+        td {
+            padding: 6px 10px;
+            border-bottom: 1px solid var(--bd);
+            border-right: 1px solid var(--bd);
+            text-align: right
+        }
+
+        th {
+            background: var(--hd);
+            position: sticky;
+            top: 0;
+            z-index: 2
+        }
+
+        td.l,
+        th.l {
+            text-align: left;
+            position: sticky;
+            left: 0;
+            background: var(--card);
+            z-index: 1
+        }
+
+        th.l {
+            background: var(--hd);
+            z-index: 3
+        }
+
+        tr.tot td {
+            background: var(--tot);
+            font-weight: 600;
+            position: sticky;
+            top: 29px;
+            z-index: 1
+        }
+
+        tr.tot td.l {
+            z-index: 2
+        }
+
+        .mut {
+            color: var(--mut)
+        }
+
+        td.ok {
+            color: #1a8a4a;
+            font-weight: 600
+        }
+
+        tr.pend td {
+            background: var(--hd);
+            font-weight: 600;
+            position: sticky;
+            top: 29px;
+            z-index: 1
+        }
+
+        tr.pend td.l {
+            z-index: 2
+        }
+
+        #msg {
+            color: var(--mut);
+            margin-top: 12px;
+            font-weight: 500
+        }
+    </style>
+</head>
+
+<body>
+    <h1>Lenden Extensive Loan Analyser Tool</h1>
+    <p class="s">Upload your LenDenClub historical Excel reports to seed IndexedDB and view your matrix analytics.</p>
+
+    <div class="bar">
+        <label>Investment report <input type="file" id="fInvestment" accept=".xlsx,.xls,.csv"></label>
+        <label>Repayment report <input type="file" id="fRepayment" accept=".xlsx,.xls,.csv"></label>
+        <span id="stBox" style="display:flex;flex-wrap:wrap;gap:10px"><span class="mut">Status filters appear after
+                loading reports</span></span>
+        <label>Sort by <select id="sortBy">
+                <option value="asc">Disbursement date: oldest first</option>
+                <option value="desc">Disbursement date: newest first</option>
+                <option value="file">As in report</option>
+            </select></label>
+        <label>Receivable up to <input type="date" id="upto"></label>
+    </div>
+    <!-- NEW: Manual Gmail Sync Bar -->
+    <div class="bar" style="margin-top: 10px;">
+        <label>Manual Gmail Sync:
+            <select id="syncMode">
+                <option value="daily">Past 2 Days (Daily Sync)</option>
+                <option value="first">Past 1 Year (Full Sync)</option>
+                <option value="custom">Custom Days</option>
+            </select>
+        </label>
+        <label id="customDaysWrapper" style="display:none;">Days: <input type="number" id="customDays" value="30" min="1"
+                max="365" style="width: 60px;"></label>
+        <button id="btnSync" style="padding: 6px 12px; cursor: pointer;">Sync Now</button>
+        <span id="syncStatus" class="mut"></span>
+    </div>
+    <div id="msg">No reports loaded yet. Upload files above to begin.</div>
+    <div class="cards" id="cards"></div>
+
+    <h2>Table 1: Principal I will receive</h2>
+    <div class="wrap" id="w1"></div>
+
+    <h2>Table 2: Payout after interest and platform fee</h2>
+    <div class="wrap" id="w2"></div>
+
+    <!-- Include SheetJS, our DB wrapper, and dashboard logic -->
+    <script src="lib/xlsx.full.min.js"></script>
+    <script src="db.js"></script>
+    <script src="dashboard.js"></script>
+</body>
+</html>
