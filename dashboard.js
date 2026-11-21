@@ -3,11 +3,17 @@
 var ROWS = [], REPAY = [], MONTHS = [], LOANS = [], HEADER_ROW = 24, ESTIMATED = 0;
 var MN = ["Jan","Feb","Mar","Apr","May","Jun","Jul","Aug","Sep","Oct","Nov","Dec"];
 var KN = {2:1.010, 3:2.043, 4:3.16, 5:4.016, 6:5.115};
+var TABLE_STATE = {w1: {column: null, direction: 'asc'}, w2: {column: null, direction: 'asc'}};
 
 function fmt(x){ return x.toLocaleString("en-IN",{minimumFractionDigits:2,maximumFractionDigits:2}); }
-function num(v){ var n = parseFloat(v); return isNaN(n)? 0 : n; }
+function num(v){
+  if (typeof v === "number") return Number.isFinite(v) ? v : 0;
+  var n = parseFloat(String(v ?? "").replace(/[\u20B9,\s]/g, "").replace(/[^0-9.+-]/g, ""));
+  return Number.isFinite(n) ? n : 0;
+}
 function key(y,m){ return y * 12 + m; }
 function label(k){ return "1 " + MN[k % 12] + " " + Math.floor(k / 12); }
+function normHeader(v){ return String(v ?? "").toLowerCase().replace(/[^a-z0-9]/g, ""); }
 
 function parseFull(v) {
   if(v == null || v === "") return null;
@@ -19,31 +25,47 @@ function parseFull(v) {
   return null;
 }
 function dayNum(d){ return Date.UTC(d.y, d.m, d.d || 1) / 86400000; }
-function pick(r, names){ for(var i = 0; i < names.length; i++){ var v = r[names[i]]; if(v !== undefined && v !== null && v !== "") return v; } return null; }
+function pick(r, names){
+  var entries = Object.entries(r || {}), map = new Map(entries.map(function(e){ return [normHeader(e[0]), e[1]]; }));
+  for(var i = 0; i < names.length; i++){
+    var v = map.get(normHeader(names[i]));
+    if(v !== undefined && v !== null && v !== "") return v;
+  }
+  return null;
+}
 
 async function processAndStoreData() {
   LOANS = []; var set = {}; ESTIMATED = 0;
   var rep = {};
   
   REPAY.forEach(function(r){
-    var st = String(pick(r, ["Status"]) || "").toUpperCase();
-    if(st && st !== "SUCCESS") return;
-    var pr = num(pick(r, ["Principal Received (₹)"])); if(pr < 0.005) return;
-    var d = parseFull(pick(r, ["Credit Date"]));
-    (rep[r["Loan ID"]] = rep[r["Loan ID"]] || []).push({pr: pr, pay: num(pick(r, ["Total Received (₹)"])), fee: num(pick(r, ["Platform Fee (₹)"])), dn: d? dayNum(d) : 0, dt: d});
+    var st = String(pick(r, ["Status", "Transaction Status"]) || "SUCCESS").toUpperCase();
+    if(st && !["SUCCESS", "PROCESSED", "PAID", "COMPLETED"].includes(st)) return;
+    var pr = num(pick(r, ["Principal Received (?)", "Principal Received", "Principal"]));
+    var d = parseFull(pick(r, ["Credit Date", "Repayment Date", "Payment Date"]));
+    var repaymentLoanId = String(pick(r, ["Loan ID"]) || "").trim().toUpperCase();
+    if(!repaymentLoanId || pr < 0.005) return;
+    (rep[repaymentLoanId] = rep[repaymentLoanId] || []).push({pr: pr, pay: num(pick(r, ["Total Received (?)", "Total Received", "Total Amount Received"])), fee: num(pick(r, ["Platform Fee (?)", "Platform Fee"])), dn: d ? dayNum(d) : 0, dt: d});
   });
-  for(var id in rep) rep[id].sort(function(a,b){ return a.dn - b.dn; });
-
+  Object.keys(rep).forEach(function(id){ rep[id].sort(function(a,b){ return a.dn - b.dn; }); });
   for(let r of ROWS) {
     var st = String(pick(r, ["Loan Status"]) || "").toUpperCase();
-    if(STSEL[st] === false) continue;
-    var p = num(pick(r, ["Invested Amount (₹)", "Disbursed Amount (₹)"])),
-        n = Math.round(num(pick(r, ["Tenure (in months)", "Tenure (months)"]))),
-        rate = num(pick(r, ["Interest Rate (%p.a.)", "Interest Rate (%)"])) / 100,
-        sdr = pick(r, ["Repayment Start Date", "Repayment Start Date (expected)"]), sd = parseFull(sdr), dd = parseFull(pick(r, ["Disbursement Date"]));
-    if(!p || !n || !sd) continue;
+    var p = num(pick(r, ["Invested Amount (?)", "Disbursed Amount (?)", "Lent Amount (₹)", "Lent Amount"])),
+        n = Math.round(num(pick(r, ["Tenure (in months)", "Tenure (months)", "Tenure (Months)"]))),
+        rawRate = num(pick(r, ["Interest Rate (%p.a.)", "Interest Rate (%)", "Interest Rate"])),
+        rate = rawRate > 0 && rawRate <= 1 ? rawRate : rawRate / 100,
+        sdr = pick(r, ["Repayment Start Date", "Repayment Start Date (expected)"]), sd = parseFull(sdr), dd = parseFull(pick(r, ["Disbursement Date", "Disbursed Date"]));
+    if(!p || !n || !rawRate) continue;
     
-    var loanId = r["Loan ID"];
+    var loanId = String(pick(r, ["Loan ID"]) || "").trim().toUpperCase();
+    var existing = await dbGet("loans", loanId);
+    if(!sd && existing?.repaymentStartDate) sd = existing.repaymentStartDate;
+    if(!dd && existing?.disbursedDate) dd = existing.disbursedDate;
+    if(!sd && dd) {
+      var startMonth = new Date(dd.y, dd.m + (dd.d <= 20 ? 1 : 2), 1);
+      sd = {y: startMonth.getFullYear(), m: startMonth.getMonth(), d: 1};
+    }
+    if(!sd) continue;
     var list = rep[loanId] || [];
     var recvPr = num(pick(r, ["Principal Received (₹)"])), recvTot = num(pick(r, ["Total Received (₹)", "Total Amount Received (₹)"])), recvFee = num(pick(r, ["Platform Fee (₹)"]));
     var lPr = 0, lPay = 0, lFee = 0; list.forEach(function(x){ lPr += x.pr; lPay += x.pay; lFee += x.fee; });
@@ -65,125 +87,366 @@ async function processAndStoreData() {
       for(var j = 0; j < rem; j++){ set[k0 + paid + j] = 1; inst[k0 + paid + j] = {pr: apr, pay: apay, fee: afee, bank: apay - afee, net: apay - afee - apr, paid: false}; }
     }
     
-    var loanObj = { loanId: loanId, amountLent: p, disbursedAmount: p, tenure: n, interestRate: rate * 100, disbursedDate: dd, repaymentStartDate: sd, status: st, paidCount: paid, inst: inst };
+    var priorActuals = {};
+    Object.keys(existing?.inst || {}).forEach(function(k){
+      var cell = existing.inst[k];
+      if(cell && cell.paid && !cell.estimated) priorActuals[k] = cell;
+    });
+    var loanObj = {
+      ...(existing || {}), loanId: loanId, amountLent: p, disbursedAmount: p, tenure: n,
+      interestRate: rate * 100, disbursedDate: dd || existing?.disbursedDate,
+      repaymentStartDate: sd || existing?.repaymentStartDate, status: st || existing?.status,
+      paidCount: Math.max(paid, existing?.paidCount || 0), inst: Object.assign({}, existing?.inst || {}, inst, priorActuals)
+    };
     LOANS.push(loanObj);
     
     // Save to IndexedDB asynchronously
     await dbUpsert("loans", loanObj);
   }
   
-  var sb = document.getElementById("sortBy").value;
-  if(sb !== "file") LOANS.sort(function(a,b){ if(!a.disbursedDate) return 1; if(!b.disbursedDate) return -1; var x = dayNum(a.disbursedDate), y = dayNum(b.disbursedDate); return sb === "desc"? y - x : x - y; });
   MONTHS = Object.keys(set).map(Number).sort(function(a,b){ return a - b; });
-  
-  var msg = document.getElementById("msg");
-  msg.textContent = "Successfully seeded " + LOANS.length + " loans into IndexedDB!";
-  renderMatrix();
+  await applyStoredRepayments();
+  await reloadDashboardFromDB();
+  return LOANS.length;
+}
+
+// Replace renderMatrix and sorting bindings in dashboard.js with this:
+
+function getSortedLoans(sortMode) {
+  var loansCopy = [...LOANS];
+  if (sortMode !== "file") {
+    loansCopy.sort(function(a, b) {
+      if (!a.disbursedDate) return 1;
+      if (!b.disbursedDate) return -1;
+      var x = dayNum(a.disbursedDate), y = dayNum(b.disbursedDate);
+      return sortMode === "desc" ? y - x : x - y;
+    });
+  }
+  return loansCopy;
+}
+
+function sortableHeader(text, column, extraClass) {
+  return '<th data-sort-column="' + column + '"' + (extraClass ? ' class="' + extraClass + '"' : '') + '>' + text + '</th>';
+}
+
+function cellComparable(cell) {
+  var text = String(cell ? cell.textContent : '').trim();
+  if (!text || text === '-' || text === '—') return null;
+  var dateMatch = text.match(/^(\d{1,2})\s+([a-z]{3})\s+(\d{4})$/i);
+  if (dateMatch) {
+    var month = MN.map(function(name){ return name.toLowerCase(); }).indexOf(dateMatch[2].toLowerCase());
+    if (month >= 0) return {type: 'number', value: Date.UTC(+dateMatch[3], month, +dateMatch[1])};
+  }
+  var numeric = Number(text.replace(/[^0-9.+-]/g, ''));
+  if (Number.isFinite(numeric) && /[0-9]/.test(text)) return {type: 'number', value: numeric};
+  return {type: 'text', value: text.toLocaleLowerCase()};
+}
+
+function setupTableTools(tableId) {
+  var table = document.querySelector('#' + tableId + ' table');
+  if (!table) return;
+  var suffix = tableId.toUpperCase();
+  var select = document.getElementById('filterColumn' + suffix);
+  var oldValue = select.value;
+  var headers = Array.from(table.querySelectorAll('thead th[data-sort-column]'));
+  select.innerHTML = '<option value="">Choose a column…</option>' + headers.map(function(header){
+    return '<option value="' + header.dataset.sortColumn + '">' + header.textContent.replace(/[↕↑↓]/g, '').trim() + '</option>';
+  }).join('');
+  if (headers.some(function(header){ return header.dataset.sortColumn === oldValue; })) select.value = oldValue;
+  applyTableState(tableId);
+}
+
+function applyTableState(tableId) {
+  var table = document.querySelector('#' + tableId + ' table');
+  if (!table) return;
+  var suffix = tableId.toUpperCase(), state = TABLE_STATE[tableId];
+  var selectedColumn = document.getElementById('filterColumn' + suffix).value;
+  var query = document.getElementById('filterText' + suffix).value.trim().toLocaleLowerCase();
+  var rows = Array.from(table.querySelectorAll('tbody tr:not(.tot)'));
+  if (state.column !== null) {
+    rows.sort(function(a, b){
+      var av = cellComparable(a.cells[state.column]), bv = cellComparable(b.cells[state.column]);
+      if (!av && !bv) return 0;
+      if (!av) return 1;
+      if (!bv) return -1;
+      var compared = av.type === 'number' && bv.type === 'number'
+        ? av.value - bv.value
+        : String(av.value).localeCompare(String(bv.value), undefined, {numeric: true});
+      return state.direction === 'asc' ? compared : -compared;
+    });
+    var body = table.querySelector('tbody');
+    rows.forEach(function(row){ body.appendChild(row); });
+  }
+  rows.forEach(function(row){
+    var cell = selectedColumn === '' ? null : row.cells[Number(selectedColumn)];
+    row.hidden = !!query && (!cell || !cell.textContent.toLocaleLowerCase().includes(query));
+  });
+  table.querySelectorAll('thead th[data-sort-column]').forEach(function(header){
+    header.classList.remove('sort-asc', 'sort-desc');
+    if (state.column !== null && Number(header.dataset.sortColumn) === state.column) header.classList.add(state.direction === 'asc' ? 'sort-asc' : 'sort-desc');
+    header.setAttribute('aria-sort', state.column !== null && Number(header.dataset.sortColumn) === state.column ? (state.direction === 'asc' ? 'ascending' : 'descending') : 'none');
+  });
+}
+
+function bindTableTools(tableId) {
+  var suffix = tableId.toUpperCase();
+  document.getElementById('filterColumn' + suffix).addEventListener('change', function(){ applyTableState(tableId); });
+  document.getElementById('filterText' + suffix).addEventListener('input', function(){ applyTableState(tableId); });
+  document.getElementById('clearFilter' + suffix).addEventListener('click', function(){
+    document.getElementById('filterColumn' + suffix).value = '';
+    document.getElementById('filterText' + suffix).value = '';
+    applyTableState(tableId);
+  });
+  document.getElementById(tableId).addEventListener('click', function(event){
+    var header = event.target.closest('th[data-sort-column]');
+    if (!header) return;
+    var state = TABLE_STATE[tableId], column = Number(header.dataset.sortColumn);
+    state.direction = state.column === column && state.direction === 'asc' ? 'desc' : 'asc';
+    state.column = column;
+    applyTableState(tableId);
+  });
 }
 
 function renderMatrix(){
-  var all = {}, pend = {}, F = ["pay","fee","bank","pr","net"];
-  MONTHS.forEach(function(k){ all[k] = {}; pend[k] = {}; F.forEach(function(f){ all[k][f] = 0; pend[k][f] = 0; }); });
-  var rec = {bank: 0, pr: 0};
+  updateSummaryCards();
+  renderTable1();
+  renderTable2();
+}
+
+function updateSummaryCards(){
+  var invested = 0, principalReceived = 0, interestReceived = 0;
+  LOANS.forEach(function(loan){
+    invested += num(loan.amountLent);
+    var actualCells = Object.values(loan.inst || {}).filter(function(cell){ return cell && cell.paid && !cell.estimated; });
+    principalReceived += loan.receivedPrincipal == null
+      ? actualCells.reduce(function(sum,cell){ return sum + num(cell.pr); }, 0)
+      : num(loan.receivedPrincipal);
+    interestReceived += loan.receivedInterest == null
+      ? actualCells.reduce(function(sum,cell){ return sum + (cell.int == null ? num(cell.pay) - num(cell.pr) : num(cell.int)); }, 0)
+      : num(loan.receivedInterest);
+  });
+  var summaries = [
+    ['Loans tracked', LOANS.length.toLocaleString('en-IN'), 'Stored in this portfolio'],
+    ['Total invested', '₹' + fmt(invested), 'Across stored loans'],
+    ['Principal received', '₹' + fmt(principalReceived), 'From recorded repayments'],
+    ['Interest received', '₹' + fmt(interestReceived), 'Before platform fees']
+  ];
+  document.getElementById('cards').innerHTML = summaries.map(function(item){
+    return '<article class="metric"><span>' + item[0] + '</span><strong>' + item[1] + '</strong><small>' + item[2] + '</small></article>';
+  }).join('');
+}
+
+function renderTable1(){
+  if (!LOANS.length) return;
+  var all = {};
+  MONTHS.forEach(function(k){ all[k] = {pr: 0}; });
   
-  LOANS.forEach(function(l){ MONTHS.forEach(function(k){ var c = l.inst[k]; if(!c) return;
-    F.forEach(function(f){ all[k][f] += c[f]; if(!c.paid) pend[k][f] += c[f]; });
-    if(c.paid){ rec.bank += c.bank; rec.pr += c.pr; }
-  }); });
-  
+  LOANS.forEach(function(l){ MONTHS.forEach(function(k){ var c = l.inst[k]; if(!c) return; all[k].pr += c.pr; }); });
   var inv = LOANS.reduce(function(a,l){ return a + l.amountLent; }, 0);
   
-  // Table 1
-  var h = '<table><thead><tr><th class="l">Loan ID</th><th>Tenure</th><th>Invested</th><th>Disbursed on</th>';
-  MONTHS.forEach(function(k){ h += "<th>" + label(k) + "</th>"; });
-  h += '</tr></thead><tbody><tr class="tot"><td class="l">TOTAL (all)</td><td></td><td>' + fmt(inv) + '</td><td></td>';
+  var sortMode = document.getElementById("sortW1") ? document.getElementById("sortW1").value : "asc";
+  var sortedLoans = getSortedLoans(sortMode);
+
+  var h = '<table><thead><tr>' + sortableHeader('Loan ID', 0, 'l') + sortableHeader('Tenure', 1) + sortableHeader('Interest rate', 2) + sortableHeader('Repayment type', 3) + sortableHeader('Invested', 4) + sortableHeader('Disbursed on', 5);
+  MONTHS.forEach(function(k, index){ h += sortableHeader(label(k), 6 + index); });
+  h += '</tr></thead><tbody><tr class="tot"><td class="l">TOTAL (all)</td><td></td><td></td><td></td><td>' + fmt(inv) + '</td><td></td>';
   MONTHS.forEach(function(k){ h += "<td>" + fmt(all[k].pr) + "</td>"; });
   h += "</tr>";
-  LOANS.forEach(function(l){
-    h += '<tr><td class="l">' + l.loanId + '</td><td>' + l.tenure + '</td><td>' + fmt(l.amountLent) + '</td><td>' + (l.disbursedDate ? l.disbursedDate.d + " " + MN[l.disbursedDate.m] + " " + l.disbursedDate.y : "") + '</td>';
+  sortedLoans.forEach(function(l){
+    h += '<tr><td class="l">' + l.loanId + '</td><td>' + l.tenure + '</td><td>' + (Number.isFinite(Number(l.interestRate)) ? fmt(Number(l.interestRate)) + "%" : "—") + '</td><td>' + (l.repaymentType || "") + '</td><td>' + fmt(l.amountLent) + '</td><td>' + (l.disbursedDate ? l.disbursedDate.d + " " + MN[l.disbursedDate.m] + " " + l.disbursedDate.y : "") + '</td>';
     MONTHS.forEach(function(k){ var x = l.inst[k]; h += x ? (x.paid ? '<td class="ok">✓ ' + fmt(x.pr) + "</td>" : "<td>" + fmt(x.pr) + "</td>") : '<td class="mut">–</td>'; });
     h += "</tr>";
   });
   document.getElementById("w1").innerHTML = h + "</tbody></table>";
+  setupTableTools('w1');
+}
 
-  // Table 2
-  var sub = ["In bank","Platform fee","Principal","Net profit"], fl = ["bank","fee","pr","net"];
-  h = '<table><thead><tr><th class="l" rowspan="2">Loan ID</th><th rowspan="2">Tenure</th><th rowspan="2">Invested</th><th rowspan="2">Disbursed on</th>';
-  MONTHS.forEach(function(k){ h += '<th colspan="4">' + label(k) + "</th>"; });
+function renderTable2(){
+  if (!LOANS.length) return;
+  var all = {}, F = ["pay","fee","bank","pr","int","net"];
+  MONTHS.forEach(function(k){ all[k] = {}; F.forEach(function(f){ all[k][f] = 0; }); });
+  LOANS.forEach(function(l){ MONTHS.forEach(function(k){ var c = l.inst[k]; if(!c) return;
+    F.forEach(function(f){ all[k][f] += f === "int" ? (c.int == null ? num(c.pay) - num(c.pr) : num(c.int)) : num(c[f]); });
+  }); });
+  var inv = LOANS.reduce(function(a,l){ return a + l.amountLent; }, 0);
+  var sub = ["In bank","Platform fee","Principal","Interest received","Net profit"], fl = ["bank","fee","pr","int","net"];
+  var sortMode = document.getElementById("sortW2") ? document.getElementById("sortW2").value : "asc";
+  var sortedLoans = getSortedLoans(sortMode);
+
+  var h = '<table><thead><tr><th data-sort-column="0" class="l" rowspan="2">Loan ID</th><th data-sort-column="1" rowspan="2">Tenure</th><th data-sort-column="2" rowspan="2">Interest rate</th><th data-sort-column="3" rowspan="2">Repayment type</th><th data-sort-column="4" rowspan="2">Invested</th><th data-sort-column="5" rowspan="2">Disbursed on</th>';
+  MONTHS.forEach(function(k){ h += '<th colspan="5">' + label(k) + "</th>"; });
   h += '</tr><tr class="h2">';
-  MONTHS.forEach(function(){ sub.forEach(function(s){ h += "<th>" + s + "</th>"; }); });
-  h += '</tr></thead><tbody><tr class="tot"><td class="l">TOTAL (all)</td><td></td><td>' + fmt(inv) + "</td><td></td>";
+  MONTHS.forEach(function(k, monthIndex){ sub.forEach(function(s, subIndex){ h += sortableHeader(label(k) + ' ' + s, 6 + monthIndex * sub.length + subIndex); }); });
+  h += '</tr></thead><tbody><tr class="tot"><td class="l">TOTAL (all)</td><td></td><td></td><td></td><td>' + fmt(inv) + "</td><td></td>";
   MONTHS.forEach(function(k){ fl.forEach(function(f){ h += "<td>" + fmt(all[k][f]) + "</td>"; }); });
   h += "</tr>";
-  LOANS.forEach(function(l){
-    h += '<tr><td class="l">' + l.loanId + '</td><td>' + l.tenure + '</td><td>' + fmt(l.amountLent) + '</td><td>' + (l.disbursedDate ? l.disbursedDate.d + " " + MN[l.disbursedDate.m] + " " + l.disbursedDate.y : "") + '</td>';
-    MONTHS.forEach(function(k){ var x = l.inst[k]; fl.forEach(function(f,i){ h += x ? (x.paid ? '<td class="ok">' + (i == 0 ? "✓ " : "") + fmt(x[f]) + "</td>" : "<td>" + fmt(x[f]) + "</td>") : '<td class="mut">–</td>'; }); });
+  sortedLoans.forEach(function(l){
+    h += '<tr><td class="l">' + l.loanId + '</td><td>' + l.tenure + '</td><td>' + (Number.isFinite(Number(l.interestRate)) ? fmt(Number(l.interestRate)) + "%" : "—") + '</td><td>' + (l.repaymentType || "") + '</td><td>' + fmt(l.amountLent) + '</td><td>' + (l.disbursedDate ? l.disbursedDate.d + " " + MN[l.disbursedDate.m] + " " + l.disbursedDate.y : "") + '</td>';
+    MONTHS.forEach(function(k){ var x = l.inst[k]; fl.forEach(function(f){ if(!x){ h += '<td class="mut">-</td>'; return; } var value = f === "int" ? (x.int == null ? num(x.pay) - num(x.pr) : num(x.int)) : num(x[f]); h += '<td' + (x.paid ? ' class="ok"' : '') + '>' + fmt(value) + '</td>'; }); });
     h += "</tr>";
   });
   document.getElementById("w2").innerHTML = h + "</tbody></table>";
+  setupTableTools('w2');
 }
 
-function readFile(file, done){
-  var rd = new FileReader();
-  rd.onload = function(ev){
-    try{
-      var wb = XLSX.read(ev.target.result, {type: "array", cellDates: true}), found = null;
-      wb.SheetNames.forEach(function(sn){
-        if(found) return;
-        var a = XLSX.utils.sheet_to_json(wb.Sheets[sn], {header: 1, defval: null, raw: true}), hi = -1;
-        function ok(i){ return a[i] && a[i].some(function(c){ return String(c).replace(/\s+/g, " ").trim() == "Loan ID"; }); }
-        if(ok(HEADER_ROW - 1)) hi = HEADER_ROW - 1; else for(var i = 0; i < a.length; i++){ if(ok(i)){ hi = i; break; } }
-        if(hi >= 0) found = {a: a, hi: hi};
-      });
-      if(!found) throw new Error("could not find header row containing “Loan ID”");
-      var hd = found.a[found.hi].map(function(c){ return c == null ? "" : String(c).replace(/\s+/g, " ").trim(); });
-      var rows = found.a.slice(found.hi + 1).filter(function(r){ return r && r.some(function(c){ return c != null && c !== ""; }); }).map(function(r){
-        var o = {}; hd.forEach(function(h, i){ if(h) o[h] = r[i] === undefined ? null : r[i]; }); return o;
-      }).filter(function(r){ return r["Loan ID"]; });
-      done(rows);
-    }catch(err){ document.getElementById("msg").textContent = "Error reading " + file.name + ": " + err.message; }
-  };
-  rd.readAsArrayBuffer(file);
-}
-
-var STSEL = {};
-document.getElementById("fInvestment").addEventListener("change", function(e){
-  var file = e.target.files[0]; if(!file) return;
-  readFile(file, function(rows){
-    ROWS = rows;
-    var cnt = {}; rows.forEach(function(r){ var s = String(pick(r, ["Loan Status"]) || "UNKNOWN").toUpperCase(); cnt[s] = (cnt[s] || 0) + 1; });
-    STSEL = {}; var h = "";
-    Object.keys(cnt).sort().forEach(function(s){ STSEL[s] = !(s === "CLOSED" || s === "CANCELLED"); h += '<label><input type="checkbox" data-st="' + s + '"' + (STSEL[s] ? " checked" : "") + '> ' + s + ' (' + cnt[s] + ')</label>'; });
-    document.getElementById("stBox").innerHTML = h;
-    document.querySelectorAll("#stBox input").forEach(function(inp){ inp.addEventListener("change", function(){ STSEL[inp.getAttribute("data-st")] = inp.checked; processAndStoreData(); }); });
-    processAndStoreData();
-  });
-});
-
-document.getElementById("fRepayment").addEventListener("change", function(e){
-  var file = e.target.files[0]; if(!file) return;
-  readFile(file, function(rows){ REPAY = rows; if(ROWS.length) processAndStoreData(); });
-});
-
-// Manual Gmail Sync UI Handlers
-// Add or update your DOMContentLoaded listener in dashboard.js
-document.addEventListener("DOMContentLoaded", async () => {
-    try {
-        // Open IndexedDB and load existing stored data on startup
-        const db = await openDB(); // Assumes openDB is defined in db.js or dashboard.js
-        const storedLoans = await getAllFromStore(db, "loans");
-        const storedPayouts = await getAllFromStore(db, "dailyPayouts");
-
-        if (storedLoans.length > 0 || storedPayouts.length > 0) {
-            document.getElementById("msg").style.display = "none";
-            // Call your existing render/matrix calculation function here
-            renderMatrix(storedLoans, storedPayouts);
+function readFile(file) {
+  return new Promise(function(resolve, reject) {
+    var reader = new FileReader();
+    reader.onerror = function(){ reject(reader.error || new Error('Could not read the selected file.')); };
+    reader.onload = function(event) {
+      try {
+        var workbook = XLSX.read(event.target.result, {type: 'array', cellDates: true});
+        var rows = null;
+        for (var i = 0; i < workbook.SheetNames.length && !rows; i++) {
+          var matrix = XLSX.utils.sheet_to_json(workbook.Sheets[workbook.SheetNames[i]], {header: 1, defval: null, raw: true});
+          var headerIndex = matrix.findIndex(function(row){ return row && row.some(function(cell){ return normHeader(cell) === 'loanid'; }); });
+          if (headerIndex < 0) continue;
+          var headers = matrix[headerIndex].map(function(cell){ return String(cell ?? '').replace(/\s+/g, ' ').trim(); });
+          rows = matrix.slice(headerIndex + 1).filter(function(row){ return row && row.some(function(cell){ return cell !== null && cell !== ''; }); }).map(function(row){
+            var item = {};
+            headers.forEach(function(header, column){ if(header) item[header] = row[column] === undefined ? null : row[column]; });
+            return item;
+          }).filter(function(item){ return pick(item, ['Loan ID']); });
         }
-    } catch (err) {
-        console.error("Error loading data from IndexedDB on startup:", err);
-    }
+        if (!rows) throw new Error('No header row containing Loan ID was found.');
+        if (!rows.length) throw new Error('The report has a Loan ID header but no loan rows.');
+        resolve(rows);
+      } catch (error) { reject(error); }
+    };
+    reader.readAsArrayBuffer(file);
+  });
+}
+
+function reportStatus(id, message, isError) {
+  var node = document.getElementById(id);
+  node.textContent = message;
+  node.style.color = isError ? '#b42318' : '';
+}
+
+document.getElementById('fInvestment').addEventListener('change', function(event){
+  var file = event.target.files[0];
+  reportStatus('investmentStatus', file ? 'Selected. Click Submit investment report to import it.' : '', false);
+});
+document.getElementById('btnInvestmentSubmit').addEventListener('click', async function(){
+  var file = document.getElementById('fInvestment').files[0];
+  if (!file) { reportStatus('investmentStatus', 'Choose an investment report first.', true); return; }
+  var button = this;
+  button.disabled = true;
+  reportStatus('investmentStatus', 'Reading and saving investment report…', false);
+  try {
+    ROWS = await readFile(file);
+    REPAY = [];
+    await processAndStoreData();
+    reportStatus('investmentStatus', 'Processed ' + ROWS.length + ' investment rows. Matrix refreshed from IndexedDB.', false);
+  } catch (error) {
+    reportStatus('investmentStatus', 'Import failed: ' + (error.message || error), true);
+  } finally { button.disabled = false; }
 });
 
+document.getElementById('fRepayment').addEventListener('change', function(event){
+  var file = event.target.files[0];
+  reportStatus('repaymentStatus', file ? 'Selected. Click Submit repayment report to import it.' : '', false);
+});
+document.getElementById('btnRepaymentSubmit').addEventListener('click', async function(){
+  var file = document.getElementById('fRepayment').files[0];
+  if (!file) { reportStatus('repaymentStatus', 'Choose a repayment report first.', true); return; }
+  var button = this;
+  button.disabled = true;
+  reportStatus('repaymentStatus', 'Reading repayments and updating IndexedDB…', false);
+  try {
+    var rows = await readFile(file);
+    var result = await importRepaymentRows(rows, file.name);
+    await reloadDashboardFromDB();
+    reportStatus('repaymentStatus', 'Imported ' + result.saved + ' repayment rows; updated ' + result.updated + ' loans; ' + result.unmatched + ' rows had no matching investment loan. Matrix refreshed.', result.unmatched > 0);
+  } catch (error) {
+    reportStatus('repaymentStatus', 'Import failed: ' + (error.message || error), true);
+  } finally { button.disabled = false; }
+});
+
+async function importRepaymentRows(rows, filename) {
+  var saved = 0;
+  for (var i = 0; i < rows.length; i++) {
+    var row = rows[i];
+    var loanId = String(pick(row, ['Loan ID']) || '').trim().toUpperCase();
+    if (!loanId) continue;
+    var status = String(pick(row, ['Status', 'Transaction Status']) || 'SUCCESS').trim().toUpperCase();
+    if (status && !['SUCCESS', 'PROCESSED', 'PAID', 'COMPLETED'].includes(status)) continue;
+    var date = parseFull(pick(row, ['Credit Date', 'Repayment Date', 'Payment Date', 'Date']));
+    var principalRaw = pick(row, ['Principal Received (?)', 'Principal Received (₹)', 'Principal Received', 'Principal']);
+    var totalRaw = pick(row, ['Total Received (?)', 'Total Received (₹)', 'Total Received', 'Total Amount Received (?)']);
+    var interestRaw = pick(row, ['Interest Received (?)', 'Interest Received (₹)', 'Interest Received', 'Interest']);
+    var fee = num(pick(row, ['Platform Fee (?)', 'Platform Fee (₹)', 'Platform Fee']));
+    var principal = principalRaw == null || principalRaw === '' ? null : num(principalRaw);
+    var total = totalRaw == null || totalRaw === '' ? null : num(totalRaw);
+    var interest = interestRaw == null || interestRaw === '' ? null : num(interestRaw);
+    if (total == null && principal != null && interest != null) total = principal + interest;
+    if (interest == null && total != null && principal != null) interest = total - principal;
+    if (!date || (principal == null && total == null && interest == null)) {
+      console.warn('[Report import] Skipped repayment row missing date or payment values.', {loanId: loanId, filename: filename, row: row});
+      continue;
+    }
+    principal = principal == null ? 0 : principal;
+    total = total == null ? principal + (interest || 0) : total;
+    interest = interest == null ? total - principal : interest;
+    var id = [loanId, date.y, date.m + 1, date.d, principal, total, fee].join('|');
+    await dbUpsert('repayments', {
+      id: id, loanId: loanId, creditDate: date, principalReceived: principal,
+      interestReceived: interest, totalReceived: total, platformFee: fee,
+      status: status || 'SUCCESS', source: 'uploaded_repayment_report', sourceFile: filename
+    });
+    saved++;
+  }
+  var updated = await applyStoredRepayments();
+  var loans = await dbGetAll('loans');
+  var loanIds = new Set(loans.map(function(loan){ return String(loan.loanId).toUpperCase(); }));
+  var events = await dbGetAll('repayments');
+  var unmatched = new Set(events.filter(function(event){ return event.sourceFile === filename && !loanIds.has(String(event.loanId).toUpperCase()); }).map(function(event){ return event.id; })).size;
+  return {saved: saved, updated: updated, unmatched: unmatched};
+}
+
+async function applyStoredRepayments() {
+  var events = await dbGetAll('repayments');
+  var loans = await dbGetAll('loans');
+  var updated = 0;
+  for (var loan of loans) {
+    var loanEvents = events.filter(function(event){ return String(event.loanId).toUpperCase() === String(loan.loanId).toUpperCase(); });
+    if (!loanEvents.length) continue;
+    loanEvents.sort(function(a,b){ return dayNum(a.creditDate) - dayNum(b.creditDate); });
+    var inst = Object.assign({}, loan.inst || {});
+    if (String(loan.repaymentType || '').toUpperCase() === 'DAILY') {
+      var byMonth = {};
+      loanEvents.forEach(function(payment){
+        var month = key(payment.creditDate.y, payment.creditDate.m);
+        var cell = byMonth[month] || {pr: 0, pay: 0, int: 0, fee: 0, paid: true, estimated: false};
+        cell.pr += num(payment.principalReceived);
+        cell.pay += num(payment.totalReceived);
+        cell.int += payment.interestReceived == null ? num(payment.totalReceived) - num(payment.principalReceived) : num(payment.interestReceived);
+        cell.fee += num(payment.platformFee);
+        cell.bank = cell.pay - cell.fee;
+        cell.net = cell.bank - cell.pr;
+        cell.dt = payment.creditDate;
+        byMonth[month] = cell;
+      });
+      Object.assign(inst, byMonth);
+    } else {
+      loanEvents.forEach(function(payment, index){
+        var start = loan.repaymentStartDate;
+        var month = start ? key(start.y, start.m) + index : key(payment.creditDate.y, payment.creditDate.m);
+        var principal = num(payment.principalReceived), total = num(payment.totalReceived), fee = num(payment.platformFee);
+        inst[month] = {pr: principal, pay: total, int: payment.interestReceived == null ? total - principal : num(payment.interestReceived), fee: fee, bank: total - fee, net: total - fee - principal, paid: true, estimated: false, dt: payment.creditDate};
+      });
+    }
+    await dbUpsert('loans', {
+      ...loan, inst: inst, paidCount: Math.max(Number(loan.paidCount) || 0, loanEvents.length),
+      receivedPrincipal: loanEvents.reduce(function(sum,event){ return sum + num(event.principalReceived); }, 0),
+      receivedInterest: loanEvents.reduce(function(sum,event){ return sum + (event.interestReceived == null ? num(event.totalReceived) - num(event.principalReceived) : num(event.interestReceived)); }, 0),
+      receivedTotal: loanEvents.reduce(function(sum,event){ return sum + num(event.totalReceived); }, 0),
+      receivedFees: loanEvents.reduce(function(sum,event){ return sum + num(event.platformFee); }, 0), updatedAt: new Date().toISOString()
+    });
+    updated++;
+  }
+  return updated;
+}
 // Helper to fetch all records from an IndexedDB store
 function getAllFromStore(db, storeName) {
     return new Promise((resolve, reject) => {
@@ -194,3 +457,96 @@ function getAllFromStore(db, storeName) {
         request.onerror = () => reject(request.error);
     });
 }
+
+async function reloadDashboardFromDB() {
+  const db = await openDB();
+  LOANS = await getAllFromStore(db, "loans");
+  var monthSet = {};
+  LOANS.forEach(function(loan){
+    Object.keys(loan.inst || {}).forEach(function(month){ monthSet[month] = true; });
+  });
+  MONTHS = Object.keys(monthSet).map(Number).sort(function(a,b){ return a - b; });
+  var message = document.getElementById("msg");
+  if (!LOANS.length) {
+    message.style.display = "";
+    message.textContent = "No loans are stored yet. Import an investment report or sync disbursement emails.";
+    document.getElementById("w1").innerHTML = "";
+    document.getElementById("w2").innerHTML = "";
+    return LOANS;
+  }
+  message.style.display = "none";
+  renderMatrix();
+  return LOANS;
+}
+
+// Load existing stored data on startup and render matrix
+document.addEventListener("DOMContentLoaded", async () => {
+    try {
+        const db = await openDB();
+        const storedLoans = await getAllFromStore(db, "loans");
+        if (storedLoans && storedLoans.length > 0) {
+            LOANS = storedLoans;
+            var set = {};
+            LOANS.forEach(function(l) {
+                if (l.inst) {
+                    Object.keys(l.inst).forEach(function(k) {
+                        set[k] = 1;
+                    });
+                }
+            });
+            MONTHS = Object.keys(set).map(Number).sort(function(a,b){ return a - b; });
+            if (MONTHS.length > 0 || LOANS.length > 0) {
+                document.getElementById("msg").style.display = "none";
+                renderMatrix();
+            }
+        }
+    } catch (err) {
+        console.error("Error loading data from IndexedDB on startup:", err);
+    }
+
+    // Manual Gmail Sync UI Handlers
+    const syncModeEl = document.getElementById("syncMode");
+    const btnSyncEl = document.getElementById("btnSync");
+
+    if (syncModeEl) {
+        syncModeEl.addEventListener("change", (e) => {
+            document.getElementById("customDaysWrapper").style.display =
+                e.target.value === "custom" ? "inline-flex" : "none";
+        });
+    }
+
+    if (btnSyncEl) {
+        btnSyncEl.addEventListener("click", () => {
+            const mode = document.getElementById("syncMode").value;
+            const days = parseInt(document.getElementById("customDays").value) || 2;
+            const statusEl = document.getElementById("syncStatus");
+            statusEl.textContent = "Syncing with Gmail...";
+
+            chrome.runtime.sendMessage(
+                { action: "triggerSync", mode: mode === "custom" ? "manual" : mode, days: days },
+                (res) => {
+                    if (res && res.success) {
+                        statusEl.textContent = `Sync complete: ${res.count} emails, ${res.recognized || 0} recognized, ${res.failed || 0} errors. See extension logs for skipped mail.`;
+                        setTimeout(() => location.reload(), 1500);
+                    } else {
+                        statusEl.textContent = "Sync failed: " + (res?.error || "Unknown error");
+                    }
+                }
+            );
+        });
+    }
+
+    // ---> PUT THEM RIGHT HERE AT THE BOTTOM OF DOMContentLoaded <---
+    const sortW1El = document.getElementById("sortW1");
+    if (sortW1El) {
+        sortW1El.addEventListener("change", renderTable1);
+    }
+
+    const sortW2El = document.getElementById("sortW2");
+    if (sortW2El) {
+        sortW2El.addEventListener("change", renderTable2);
+    }
+
+    bindTableTools('w1');
+    bindTableTools('w2');
+});

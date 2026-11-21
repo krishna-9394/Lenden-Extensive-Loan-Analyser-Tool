@@ -7,227 +7,255 @@
     <title>Lenden Extensive Loan Analyser Tool - Dashboard</title>
     <style>
         :root {
-            --bg: #f7f7f5;
-            --card: #fff;
-            --tx: #1c1c1a;
-            --mut: #6b6b66;
-            --bd: #dcdcd6;
-            --hd: #eef0f4;
-            --tot: #e3f1e8;
-            --ac: #1d5fd1;
-            box-sizing: border-box
+            color-scheme: light;
+            --bg: #f4f7f6;
+            --surface: #ffffff;
+            --surface-2: #f8faf9;
+            --text: #172522;
+            --muted: #687974;
+            --border: #e2e9e6;
+            --header: #f0f5f2;
+            --accent: #137b61;
+            --accent-dark: #0b5f49;
+            --accent-soft: #e6f4ee;
+            --positive: #087443;
+            --shadow: 0 10px 30px rgba(23, 55, 44, .06);
+            font-family: Inter, ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif;
         }
-
-        @media (prefers-color-scheme:dark) {
-            :root:not([data-theme="light"]) {
-                --bg: #181816;
-                --card: #222220;
-                --tx: #ecece8;
-                --mut: #9a9a94;
-                --bd: #3a3a36;
-                --hd: #2c2e33;
-                --tot: #1f3a2a;
-                --ac: #6ea2ff;
-                color-scheme: dark
+        * { box-sizing: border-box; }
+        @media (prefers-color-scheme: dark) {
+            :root {
+                color-scheme: dark;
+                --bg: #101816;
+                --surface: #18221e;
+                --surface-2: #1d2a25;
+                --text: #e7f0ec;
+                --muted: #a2b2ab;
+                --border: #2c3a34;
+                --header: #23322c;
+                --accent: #57c69d;
+                --accent-dark: #7ad9b2;
+                --accent-soft: #203b30;
+                --positive: #75d7a4;
+                --shadow: 0 10px 30px rgba(0, 0, 0, .18);
             }
         }
-
-        body {
-            margin: 0;
-            background: var(--bg);
-            color: var(--tx);
-            font: 14px/1.45 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
-            padding: 20px
+        body { margin: 0; min-width: 320px; background: var(--bg); color: var(--text); font-size: 14px; line-height: 1.5; }
+        button, input, select { font: inherit; }
+        button { cursor: pointer; }
+        button:disabled { cursor: wait; opacity: .65; }
+        button:focus-visible, input:focus-visible, select:focus-visible { outline: 3px solid color-mix(in srgb, var(--accent) 35%, transparent); outline-offset: 2px; }
+        .page { width: min(1580px, 100%); margin: 0 auto; padding: 30px clamp(16px, 3vw, 42px) 54px; }
+        .hero { display: flex; justify-content: space-between; align-items: flex-start; gap: 20px; margin-bottom: 24px; }
+        .eyebrow { display: flex; align-items: center; gap: 8px; margin: 0 0 8px; color: var(--accent); font-size: 11px; font-weight: 800; letter-spacing: .12em; text-transform: uppercase; }
+        .eyebrow:before { content: ""; width: 8px; height: 8px; border-radius: 50%; background: var(--accent); box-shadow: 0 0 0 4px var(--accent-soft); }
+        h1 { margin: 0; font-size: clamp(26px, 3vw, 36px); line-height: 1.12; letter-spacing: -.04em; }
+        p.s { max-width: 720px; margin: 10px 0 0; color: var(--muted); font-size: 14px; }
+        .local-badge { flex: none; padding: 8px 12px; border: 1px solid var(--border); border-radius: 999px; background: var(--surface); color: var(--muted); font-size: 12px; font-weight: 650; }
+        .cards { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 12px; margin: 22px 0; }
+        .metric { min-height: 112px; padding: 17px 19px; border: 1px solid var(--border); border-radius: 15px; background: var(--surface); box-shadow: var(--shadow); }
+        .metric span { display: block; color: var(--muted); font-size: 12px; font-weight: 650; }
+        .metric strong { display: block; margin-top: 9px; font-size: clamp(21px, 2.4vw, 29px); letter-spacing: -.035em; font-variant-numeric: tabular-nums; }
+        .metric small { display: block; margin-top: 4px; color: var(--muted); font-size: 11px; }
+        .workspace { display: grid; grid-template-columns: minmax(0, 1.45fr) minmax(320px, .8fr); gap: 14px; align-items: stretch; }
+        .panel { min-width: 0; padding: 19px; border: 1px solid var(--border); border-radius: 16px; background: var(--surface); box-shadow: var(--shadow); }
+        .panel-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 16px; margin-bottom: 15px; }
+        .panel-head h2, .section-heading h2 { margin: 0; font-size: 17px; letter-spacing: -.02em; }
+        .panel-head p, .section-heading p { margin: 4px 0 0; color: var(--muted); font-size: 12px; }
+        .upload-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
+        .upload-card { min-width: 0; padding: 14px; border: 1px solid var(--border); border-radius: 12px; background: var(--surface-2); }
+        .upload-card label { display: block; margin-bottom: 11px; font-size: 12px; font-weight: 700; }
+        .upload-card input[type=file] { display: block; width: 100%; min-width: 0; color: var(--muted); font-size: 12px; }
+        input[type=file]::file-selector-button { margin-right: 8px; padding: 7px 10px; border: 1px solid var(--border); border-radius: 8px; background: var(--surface); color: var(--text); font-weight: 650; cursor: pointer; }
+        .primary { width: 100%; margin-top: 12px; padding: 9px 13px; border: 0; border-radius: 9px; background: var(--accent); color: #fff; font-weight: 750; transition: background .15s, transform .15s; }
+        .primary:hover:not(:disabled) { background: var(--accent-dark); transform: translateY(-1px); }
+        .status { display: block; min-height: 18px; margin-top: 8px; color: var(--muted); font-size: 11px; }
+        .sync-controls { display: grid; grid-template-columns: 1fr auto; gap: 10px; align-items: end; }
+        .sync-controls label { display: block; color: var(--muted); font-size: 11px; font-weight: 700; }
+        .sync-controls select, .sync-controls input, .sort-control select { width: 100%; margin-top: 5px; padding: 8px 10px; border: 1px solid var(--border); border-radius: 8px; background: var(--surface); color: var(--text); }
+        .sync-controls button { min-height: 37px; padding: 8px 13px; border: 1px solid var(--border); border-radius: 9px; background: var(--surface); color: var(--text); font-weight: 700; }
+        .sync-controls button:hover { border-color: var(--accent); color: var(--accent); }
+        #syncStatus { margin: 12px 0 0; color: var(--muted); font-size: 11px; }
+        #msg { margin: 15px 0; padding: 12px 14px; border: 1px dashed var(--border); border-radius: 10px; color: var(--muted); background: var(--surface); }
+        .section-heading { display: flex; justify-content: space-between; align-items: end; gap: 14px; margin: 31px 0 12px; }
+        .sort-control { display: flex; align-items: center; gap: 8px; color: var(--muted); font-size: 11px; font-weight: 700; }
+        .sort-control select { width: auto; min-width: 170px; margin: 0; padding: 7px 9px; }
+        .table-tools { display: flex; flex-wrap: wrap; align-items: end; gap: 8px; padding: 10px 12px; border-bottom: 1px solid var(--border); background: var(--surface-2); }
+        .table-tools label { display: grid; gap: 4px; color: var(--muted); font-size: 10px; font-weight: 750; }
+        .table-tools select, .table-tools input, .table-tools button { min-height: 33px; padding: 6px 9px; border: 1px solid var(--border); border-radius: 8px; background: var(--surface); color: var(--text); font: inherit; font-size: 11px; }
+        .table-tools input { min-width: 170px; }
+        .table-tools button { cursor: pointer; font-weight: 700; }
+        .table-tools button:hover { border-color: var(--accent); color: var(--accent); }
+        th[data-sort-column] { cursor: pointer; }
+        th[data-sort-column]:hover { color: var(--accent); }
+        th[data-sort-column]::after { content: ' ↕'; color: #9aa4b2; }
+        th[data-sort-column].sort-asc::after { content: ' ↑'; color: var(--accent); }
+        th[data-sort-column].sort-desc::after { content: ' ↓'; color: var(--accent); }
+        .secondary-matrix { margin-top: 18px; border: 1px solid var(--border); border-radius: 14px; background: var(--surface); box-shadow: var(--shadow); }
+        .secondary-matrix > summary { padding: 15px 17px; cursor: pointer; font-weight: 750; list-style-position: inside; }
+        .secondary-matrix[open] > summary { border-bottom: 1px solid var(--border); }
+        .secondary-matrix .section-heading { margin: 0; padding: 14px 16px 10px; }
+        .secondary-matrix .matrix-card { margin: 0 12px 12px; box-shadow: none; }
+        .matrix-card { overflow: hidden; border: 1px solid var(--border); border-radius: 14px; background: var(--surface); box-shadow: var(--shadow); }
+        .matrix-caption { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 12px 15px; border-bottom: 1px solid var(--border); color: var(--muted); font-size: 11px; }
+        .matrix-caption strong { color: var(--text); font-size: 12px; }
+        .wrap { max-height: 62vh; overflow: auto; }
+        table { width: max-content; min-width: 100%; border-collapse: separate; border-spacing: 0; white-space: nowrap; font-size: 12px; font-variant-numeric: tabular-nums; }
+        th, td { padding: 9px 11px; border-right: 1px solid var(--border); border-bottom: 1px solid var(--border); text-align: right; }
+        th { position: sticky; top: 0; z-index: 3; background: var(--header); color: var(--muted); font-size: 10px; font-weight: 800; letter-spacing: .035em; text-transform: uppercase; }
+        thead tr:first-child th { height: 37px; }
+        thead tr.h2 th { top: 37px; }
+        tbody tr:nth-child(even):not(.tot) td { background: var(--surface-2); }
+        tbody tr:hover:not(.tot) td { background: var(--accent-soft); }
+        td.l, th.l { position: sticky; left: 0; text-align: left; }
+        td.l { z-index: 1; background: var(--surface); font-weight: 700; }
+        th.l { z-index: 5; background: var(--header); }
+        #w1 tr.tot td { top: 37px; }
+        #w2 tr.tot td { top: 74px; }
+        tr.tot td { position: sticky; z-index: 2; background: var(--accent-soft); color: var(--text); font-weight: 800; }
+        tr.tot td.l { z-index: 4; }
+        td.ok { color: var(--positive); font-weight: 750; }
+        .mut { color: var(--muted); }
+        @media (max-width: 900px) {
+            .workspace { grid-template-columns: 1fr; }
+            .cards { grid-template-columns: repeat(2, minmax(0, 1fr)); }
         }
-
-        h1 {
-            font-size: 22px;
-            margin: 0 0 4px
-        }
-
-        h2 {
-            font-size: 16px;
-            margin: 28px 0 4px
-        }
-
-        p.s {
-            color: var(--mut);
-            margin: 0 0 16px
-        }
-
-        .bar {
-            display: flex;
-            flex-wrap: wrap;
-            gap: 14px;
-            align-items: center;
-            background: var(--card);
-            border: 1px solid var(--bd);
-            border-radius: 10px;
-            padding: 14px
-        }
-
-        label {
-            display: flex;
-            gap: 6px;
-            align-items: center
-        }
-
-        input[type=date],
-        input[type=file] {
-            font: inherit;
-            color: var(--tx)
-        }
-
-        .cards {
-            display: flex;
-            flex-wrap: wrap;
-            gap: 10px;
-            margin: 16px 0
-        }
-
-        .card {
-            background: var(--card);
-            border: 1px solid var(--bd);
-            border-radius: 10px;
-            padding: 12px 16px;
-            min-width: 160px
-        }
-
-        .card b {
-            display: block;
-            font-size: 18px
-        }
-
-        .card span {
-            color: var(--mut);
-            font-size: 12px
-        }
-
-        .wrap {
-            overflow: auto;
-            max-height: 65vh;
-            border: 1px solid var(--bd);
-            border-radius: 10px;
-            background: var(--card)
-        }
-
-        table {
-            border-collapse: separate;
-            border-spacing: 0;
-            font-variant-numeric: tabular-nums;
-            white-space: nowrap
-        }
-
-        th,
-        td {
-            padding: 6px 10px;
-            border-bottom: 1px solid var(--bd);
-            border-right: 1px solid var(--bd);
-            text-align: right
-        }
-
-        th {
-            background: var(--hd);
-            position: sticky;
-            top: 0;
-            z-index: 2
-        }
-
-        td.l,
-        th.l {
-            text-align: left;
-            position: sticky;
-            left: 0;
-            background: var(--card);
-            z-index: 1
-        }
-
-        th.l {
-            background: var(--hd);
-            z-index: 3
-        }
-
-        tr.tot td {
-            background: var(--tot);
-            font-weight: 600;
-            position: sticky;
-            top: 29px;
-            z-index: 1
-        }
-
-        tr.tot td.l {
-            z-index: 2
-        }
-
-        .mut {
-            color: var(--mut)
-        }
-
-        td.ok {
-            color: #1a8a4a;
-            font-weight: 600
-        }
-
-        tr.pend td {
-            background: var(--hd);
-            font-weight: 600;
-            position: sticky;
-            top: 29px;
-            z-index: 1
-        }
-
-        tr.pend td.l {
-            z-index: 2
-        }
-
-        #msg {
-            color: var(--mut);
-            margin-top: 12px;
-            font-weight: 500
+        @media (max-width: 600px) {
+            .page { padding: 22px 12px 36px; }
+            .hero { display: block; }
+            .local-badge { display: inline-block; margin-top: 14px; }
+            .upload-grid { grid-template-columns: 1fr; }
+            .panel { padding: 14px; }
+            .section-heading { align-items: flex-start; flex-direction: column; }
+            .sort-control { width: 100%; }
+            .sort-control select { flex: 1; }
+            .metric { min-height: 98px; padding: 14px; }
         }
     </style>
 </head>
 
 <body>
-    <h1>Lenden Extensive Loan Analyser Tool</h1>
-    <p class="s">Upload your LenDenClub historical Excel reports to seed IndexedDB and view your matrix analytics.</p>
+    <main class="page">
+        <header class="hero">
+            <div>
+                <p class="eyebrow">Portfolio workspace</p>
+                <h1>LenDenClub loan analyser</h1>
+                <p class="s">Track invested principal, repayments, interest and projected cash flow from your synced emails and reports.</p>
+            </div>
+            <div class="local-badge">Private dashboard | stored in this browser</div>
+        </header>
 
-    <div class="bar">
-        <label>Investment report <input type="file" id="fInvestment" accept=".xlsx,.xls,.csv"></label>
-        <label>Repayment report <input type="file" id="fRepayment" accept=".xlsx,.xls,.csv"></label>
-        <span id="stBox" style="display:flex;flex-wrap:wrap;gap:10px"><span class="mut">Status filters appear after
-                loading reports</span></span>
-        <label>Sort by <select id="sortBy">
-                <option value="asc">Disbursement date: oldest first</option>
-                <option value="desc">Disbursement date: newest first</option>
-                <option value="file">As in report</option>
-            </select></label>
-        <label>Receivable up to <input type="date" id="upto"></label>
-    </div>
-    <!-- NEW: Manual Gmail Sync Bar -->
-    <div class="bar" style="margin-top: 10px;">
-        <label>Manual Gmail Sync:
-            <select id="syncMode">
-                <option value="daily">Past 2 Days (Daily Sync)</option>
-                <option value="first">Past 1 Year (Full Sync)</option>
-                <option value="custom">Custom Days</option>
-            </select>
-        </label>
-        <label id="customDaysWrapper" style="display:none;">Days: <input type="number" id="customDays" value="30" min="1"
-                max="365" style="width: 60px;"></label>
-        <button id="btnSync" style="padding: 6px 12px; cursor: pointer;">Sync Now</button>
-        <span id="syncStatus" class="mut"></span>
-    </div>
-    <div id="msg">No reports loaded yet. Upload files above to begin.</div>
-    <div class="cards" id="cards"></div>
+        <section class="cards" id="cards" aria-label="Portfolio summary">
+            <article class="metric"><span>Loans tracked</span><strong>—</strong><small>Waiting for portfolio data</small></article>
+            <article class="metric"><span>Total invested</span><strong>—</strong><small>Across stored loans</small></article>
+            <article class="metric"><span>Principal received</span><strong>—</strong><small>From recorded repayments</small></article>
+            <article class="metric"><span>Interest received</span><strong>—</strong><small>Before platform fees</small></article>
+        </section>
 
-    <h2>Table 1: Principal I will receive</h2>
-    <div class="wrap" id="w1"></div>
+        <section class="workspace" aria-label="Data imports and email sync">
+            <div class="panel">
+                <div class="panel-head">
+                    <div>
+                        <h2>Import reports</h2>
+                        <p>Choose a report, then submit it to update your local portfolio.</p>
+                    </div>
+                </div>
+                <div class="upload-grid">
+                    <div class="upload-card">
+                        <label for="fInvestment">Investment report</label>
+                        <input type="file" id="fInvestment" accept=".xlsx,.xls,.csv">
+                        <button type="button" class="primary" id="btnInvestmentSubmit">Submit investment report</button>
+                        <span id="investmentStatus" class="status" aria-live="polite"></span>
+                    </div>
+                    <div class="upload-card">
+                        <label for="fRepayment">Repayment report</label>
+                        <input type="file" id="fRepayment" accept=".xlsx,.xls,.csv">
+                        <button type="button" class="primary" id="btnRepaymentSubmit">Submit repayment report</button>
+                        <span id="repaymentStatus" class="status" aria-live="polite"></span>
+                    </div>
+                </div>
+            </div>
 
-    <h2>Table 2: Payout after interest and platform fee</h2>
-    <div class="wrap" id="w2"></div>
+            <div class="panel">
+                <div class="panel-head">
+                    <div>
+                        <h2>Email sync</h2>
+                        <p>Import wallet, order, disbursement and repayment emails.</p>
+                    </div>
+                </div>
+                <div class="sync-controls">
+                    <label for="syncMode">Sync range
+                        <select id="syncMode">
+                            <option value="daily">Past 2 days</option>
+                            <option value="first">Past 1 year</option>
+                            <option value="custom">Custom days</option>
+                        </select>
+                    </label>
+                    <button type="button" id="btnSync">Sync now</button>
+                    <label id="customDaysWrapper" for="customDays" style="display:none;">Days
+                        <input type="number" id="customDays" value="30" min="1" max="365">
+                    </label>
+                </div>
+                <p id="syncStatus" aria-live="polite"></p>
+            </div>
+        </section>
 
-    <!-- Include SheetJS, our DB wrapper, and dashboard logic -->
+        <div id="msg">No loans are stored yet. Import a report or sync your LenDenClub emails to begin.</div>
+
+        <section aria-labelledby="principalHeading">
+            <div class="section-heading">
+                <div>
+                    <h2 id="principalHeading">Principal repayment matrix</h2>
+                    <p>Monthly principal expected from each loan. Green values have been received.</p>
+                </div>
+                <label class="sort-control" for="sortW1">Sort by
+                    <select id="sortW1">
+                        <option value="asc">Disbursement date | oldest</option>
+                        <option value="desc">Disbursement date | newest</option>
+                        <option value="file">Report order</option>
+                    </select>
+                </label>
+            </div>
+            <div class="matrix-card">
+                <div class="matrix-caption"><strong>Principal by month</strong><span>Scroll horizontally to view later months</span></div>
+                <div class="table-tools" id="toolsW1">
+                    <label>Filter column<select id="filterColumnW1"><option value="">Choose a column…</option></select></label>
+                    <label>Contains<input id="filterTextW1" type="search" placeholder="Type a value"></label>
+                    <button type="button" id="clearFilterW1">Clear filter</button>
+                    <span class="mut">Click any column heading to sort.</span>
+                </div>
+                <div class="wrap" id="w1"></div>
+            </div>
+        </section>
+
+        <details class="secondary-matrix" aria-labelledby="payoutHeading">
+            <summary id="payoutHeading">Payout and interest matrix <span class="mut">(expand)</span></summary>
+            <div class="section-heading">
+                <div>
+                    <p>Actual repayments are shown in green; other amounts use the current projection.</p>
+                </div>
+                <label class="sort-control" for="sortW2">Sort by
+                    <select id="sortW2">
+                        <option value="asc">Disbursement date | oldest</option>
+                        <option value="desc">Disbursement date | newest</option>
+                        <option value="file">Report order</option>
+                    </select>
+                </label>
+            </div>
+            <div class="matrix-card">
+                <div class="matrix-caption"><strong>Cash flow by month</strong><span>Interest received is before platform fees</span></div>
+                <div class="table-tools" id="toolsW2">
+                    <label>Filter column<select id="filterColumnW2"><option value="">Choose a column…</option></select></label>
+                    <label>Contains<input id="filterTextW2" type="search" placeholder="Type a value"></label>
+                    <button type="button" id="clearFilterW2">Clear filter</button>
+                    <span class="mut">Click any column heading to sort.</span>
+                </div>
+                <div class="wrap" id="w2"></div>
+            </div>
+        </details>
+    </main>
+
+    <!-- Include Scripts -->
     <script src="lib/xlsx.full.min.js"></script>
     <script src="db.js"></script>
     <script src="dashboard.js"></script>
