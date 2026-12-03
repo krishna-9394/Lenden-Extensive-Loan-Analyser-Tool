@@ -15,13 +15,52 @@ function key(y,m){ return y * 12 + m; }
 function label(k){ return "1 " + MN[k % 12] + " " + Math.floor(k / 12); }
 function normHeader(v){ return String(v ?? "").toLowerCase().replace(/[^a-z0-9]/g, ""); }
 
+var FULL_MONTHS = ["january","february","march","april","may","june","july","august","september","october","november","december"];
+function validDate(y, m, d) {
+  if (!Number.isInteger(y) || !Number.isInteger(m) || !Number.isInteger(d)) return null;
+  var dt = new Date(y, m, d);
+  return dt.getFullYear() === y && dt.getMonth() === m && dt.getDate() === d ? {y: y, m: m, d: d} : null;
+}
+function expandYear(y) { return y < 100 ? 2000 + y : y; }
+function monthIndex(token) {
+  var t = String(token || "").toLowerCase().replace(/\.$/, "");
+  for (var i = 0; i < MN.length; i++) { if (MN[i].toLowerCase() === t) return i; }
+  if (t === "sept") return 8;
+  return FULL_MONTHS.indexOf(t);
+}
+
 function parseFull(v) {
   if(v == null || v === "") return null;
-  if(v instanceof Date) return {y: v.getFullYear(), m: v.getMonth(), d: v.getDate()};
-  if(typeof v === "number"){ var q = XLSX.SSF.parse_date_code(v); return q? {y: q.y, m: q.m - 1, d: q.d} : null; }
-  var s = String(v).trim(), a;
-  if(a = s.match(/^(\d{1,2})[\/\-](\d{1,2})[\/\-](\d{4})/)) return {y: +a[3], m: +a[2] - 1, d: +a[1]};
-  if(a = s.match(/^(\d{4})-(\d{2})-(\d{2})/)) return {y: +a[1], m: +a[2] - 1, d: +a[3]};
+  if(v instanceof Date) return Number.isNaN(v.getTime()) ? null : {y: v.getFullYear(), m: v.getMonth(), d: v.getDate()};
+  if(typeof v === "number"){
+    if(!Number.isFinite(v)) return null;
+    var q = XLSX.SSF.parse_date_code(v);
+    return q ? validDate(q.y, q.m - 1, q.d) : null;
+  }
+  var s = String(v).trim(), a, m;
+  if(!s) return null;
+  if(a = s.match(/^(\d{4})[\/\-.](\d{1,2})[\/\-.](\d{1,2})(?:[T\s].*)?$/)) return validDate(+a[1], +a[2] - 1, +a[3]);
+  if(a = s.match(/^(\d{1,2})[\/\-.](\d{1,2})[\/\-.](\d{2,4})(?:[\s,T].*)?$/)) {
+    var yr = expandYear(+a[3]);
+    return validDate(yr, +a[2] - 1, +a[1]) || validDate(yr, +a[1] - 1, +a[2]);
+  }
+  if(a = s.match(/^(\d{1,2})(?:st|nd|rd|th)?[\s,\/\-.]+([a-z]+\.?)[\s,\/\-.]+(\d{2,4})(?:[\s,T].*)?$/i)) {
+    m = monthIndex(a[2]);
+    if(m >= 0) return validDate(expandYear(+a[3]), m, +a[1]);
+  }
+  if(a = s.match(/^([a-z]+\.?)[\s,\/\-.]+(\d{1,2})(?:st|nd|rd|th)?[\s,\/\-.]+(\d{2,4})(?:[\s,T].*)?$/i)) {
+    m = monthIndex(a[1]);
+    if(m >= 0) return validDate(expandYear(+a[3]), m, +a[2]);
+  }
+  if(a = s.match(/^(\d{4})[\s,\/\-.]+([a-z]+\.?)[\s,\/\-.]+(\d{1,2})(?:st|nd|rd|th)?(?:[\s,T].*)?$/i)) {
+    m = monthIndex(a[2]);
+    if(m >= 0) return validDate(+a[1], m, +a[3]);
+  }
+  if(a = s.match(/^(\d{4})(\d{2})(\d{2})$/)) return validDate(+a[1], +a[2] - 1, +a[3]);
+  if(!/^\d+$/.test(s)) {
+    var parsed = new Date(s);
+    if(!Number.isNaN(parsed.getTime())) return {y: parsed.getFullYear(), m: parsed.getMonth(), d: parsed.getDate()};
+  }
   return null;
 }
 function dayNum(d){ return Date.UTC(d.y, d.m, d.d || 1) / 86400000; }
