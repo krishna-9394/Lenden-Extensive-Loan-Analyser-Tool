@@ -80,11 +80,12 @@ async function processAndStoreData() {
   REPAY.forEach(function(r){
     var st = String(pick(r, ["Status", "Transaction Status"]) || "SUCCESS").toUpperCase();
     if(st && !["SUCCESS", "PROCESSED", "PAID", "COMPLETED"].includes(st)) return;
-    var pr = num(pick(r, ["Principal Received (?)", "Principal Received", "Principal"]));
-    var d = parseFull(pick(r, ["Credit Date", "Repayment Date", "Payment Date"]));
+    var pr = num(pick(r, ["Principal Received (?)", "Principal Received (₹)", "Principal Received", "Principal"]));
+    var pay = num(pick(r, ["Total Received (?)", "Total Received (₹)", "Total Received", "Total Amount Received"]));
+    var d = parseFull(pick(r, ["Credit Date", "Repayment Date", "Payment Date", "Date"]));
     var repaymentLoanId = String(pick(r, ["Loan ID"]) || "").trim().toUpperCase();
-    if(!repaymentLoanId || pr < 0.005) return;
-    (rep[repaymentLoanId] = rep[repaymentLoanId] || []).push({pr: pr, pay: num(pick(r, ["Total Received (?)", "Total Received", "Total Amount Received"])), fee: num(pick(r, ["Platform Fee (?)", "Platform Fee"])), dn: d ? dayNum(d) : 0, dt: d});
+    if(!repaymentLoanId || (pr < 0.005 && pay < 0.005)) return;
+    (rep[repaymentLoanId] = rep[repaymentLoanId] || []).push({pr: pr, pay: pay, fee: num(pick(r, ["Platform Fee (?)", "Platform Fee (₹)", "Platform Fee", "Fee"])), dn: d ? dayNum(d) : 0, dt: d});
   });
   Object.keys(rep).forEach(function(id){ rep[id].sort(function(a,b){ return a.dn - b.dn; }); });
   for(let r of ROWS) {
@@ -94,10 +95,13 @@ async function processAndStoreData() {
         rawRate = num(pick(r, ["Interest Rate (%p.a.)", "Interest Rate (%)", "Interest Rate"])),
         rate = rawRate > 0 && rawRate <= 1 ? rawRate : rawRate / 100,
         sdr = pick(r, ["Repayment Start Date", "Repayment Start Date (expected)"]), sd = parseFull(sdr), dd = parseFull(pick(r, ["Disbursement Date", "Disbursed Date"]));
+    var typeRaw = String(pick(r, ["Repayment Type", "Loan Type"]) || "").trim().toLowerCase();
+    var repaymentType = /daily/.test(typeRaw) ? "DAILY" : (/monthly|month/.test(typeRaw) ? "MONTHLY" : "");
     if(!p || !n || !rawRate) continue;
     
     var loanId = String(pick(r, ["Loan ID"]) || "").trim().toUpperCase();
     var existing = await dbGet("loans", loanId);
+    if(!repaymentType && existing?.repaymentType) repaymentType = existing.repaymentType;
     if(!sd && existing?.repaymentStartDate) sd = existing.repaymentStartDate;
     if(!dd && existing?.disbursedDate) dd = existing.disbursedDate;
     if(!sd && dd) {
@@ -106,24 +110,31 @@ async function processAndStoreData() {
     }
     if(!sd) continue;
     var list = rep[loanId] || [];
-    var recvPr = num(pick(r, ["Principal Received (₹)"])), recvTot = num(pick(r, ["Total Received (₹)", "Total Amount Received (₹)"])), recvFee = num(pick(r, ["Platform Fee (₹)"]));
+    var recvPr = num(pick(r, ["Principal Received (₹)", "Principal Received (?)", "Principal Received"])),
+        recvTot = num(pick(r, ["Total Received (₹)", "Total Received (?)", "Total Amount Received (₹)", "Total Received"])),
+        recvFee = num(pick(r, ["Platform Fee (₹)", "Platform Fee (?)", "Platform Fee"]));
     var lPr = 0, lPay = 0, lFee = 0; list.forEach(function(x){ lPr += x.pr; lPay += x.pay; lFee += x.fee; });
     if(lPr > recvPr){ recvPr = lPr; recvTot = Math.max(recvTot, lPay); recvFee = Math.max(recvFee, lFee); }
     var paid = Math.min(n, Math.max(list.length, Math.round(recvPr / (p / n))));
-    var outst = pick(r, ["Principal Outstanding (₹)"]); outst = (outst === null || isNaN(parseFloat(outst))) ? (p - recvPr) : Math.min(parseFloat(outst), p - recvPr + 0.01);
-    var tot = num(pick(r, ["Total Repayment Amount (illustrative) (₹)"]));
+    var outst = pick(r, ["Principal Outstanding (₹)", "Principal Outstanding (?)"]); outst = (outst === null || isNaN(parseFloat(outst))) ? (p - recvPr) : Math.min(parseFloat(outst), p - recvPr + 0.01);
+    var tot = num(pick(r, ["Total Repayment Amount (illustrative) (₹)", "Total Repayment Amount (illustrative) (?)"]));
     if(!tot){ var stub = (dd && sd)? Math.max(0, dayNum({y: sd.y, m: sd.m, d: sd.d}) - dayNum(dd)) : 0; tot = p * (1 + rate * (stub / 365 + (KN[n] || (n - 1)) / 12)); ESTIMATED++; }
     
     var inst = {}, k0 = key(sd.y, sd.m);
     var un = paid - list.length, lp = Math.max(0, recvPr - lPr) / Math.max(un, 1), ly = Math.max(0, recvTot - lPay) / Math.max(un, 1), lf = Math.max(0, recvFee - lFee) / Math.max(un, 1);
     for(var i = 0; i < paid; i++){
       var x = i < list.length? list[i] : {pr: lp, pay: ly, fee: lf, dt: null};
-      set[k0 + i] = 1; inst[k0 + i] = {pr: x.pr, pay: x.pay, fee: x.fee, bank: x.pay - x.fee, net: x.pay - x.fee - x.pr, paid: true, dt: x.dt};
+      var cellMonth = x.dt ? key(x.dt.y, x.dt.m) : (k0 + i);
+      set[cellMonth] = 1;
+      inst[cellMonth] = {pr: x.pr, pay: x.pay, fee: x.fee, bank: x.pay - x.fee, net: x.pay - x.fee - x.pr, paid: true, estimated: !x.dt, dt: x.dt};
     }
     var rem = n - paid;
     if(rem > 0 && outst > 0.005){
       var apr = outst / rem, apay = Math.max(outst, tot - recvTot) / rem, afee = apr * (n > 3? 0.03 : 0.01);
-      for(var j = 0; j < rem; j++){ set[k0 + paid + j] = 1; inst[k0 + paid + j] = {pr: apr, pay: apay, fee: afee, bank: apay - afee, net: apay - afee - apr, paid: false}; }
+      for(var j = 0; j < rem; j++){
+        var remMonth = k0 + paid + j;
+        if(!inst[remMonth]){ set[remMonth] = 1; inst[remMonth] = {pr: apr, pay: apay, fee: afee, bank: apay - afee, net: apay - afee - apr, paid: false, estimated: true}; }
+      }
     }
     
     var priorActuals = {};
@@ -133,9 +144,15 @@ async function processAndStoreData() {
     });
     var loanObj = {
       ...(existing || {}), loanId: loanId, amountLent: p, disbursedAmount: p, tenure: n,
-      interestRate: rate * 100, disbursedDate: dd || existing?.disbursedDate,
+      interestRate: rate * 100, repaymentType: repaymentType || existing?.repaymentType || "",
+      disbursedDate: dd || existing?.disbursedDate,
       repaymentStartDate: sd || existing?.repaymentStartDate, status: st || existing?.status,
-      paidCount: Math.max(paid, existing?.paidCount || 0), inst: Object.assign({}, existing?.inst || {}, inst, priorActuals)
+      paidCount: Math.max(paid, existing?.paidCount || 0),
+      receivedPrincipal: existing?.receivedPrincipal != null ? Math.max(recvPr, num(existing.receivedPrincipal)) : recvPr,
+      receivedInterest: existing?.receivedInterest != null ? Math.max(Math.max(0, recvTot - recvPr), num(existing.receivedInterest)) : Math.max(0, recvTot - recvPr),
+      receivedTotal: existing?.receivedTotal != null ? Math.max(recvTot, num(existing.receivedTotal)) : recvTot,
+      receivedFees: existing?.receivedFees != null ? Math.max(recvFee, num(existing.receivedFees)) : recvFee,
+      inst: Object.assign({}, existing?.inst || {}, inst, priorActuals)
     };
     LOANS.push(loanObj);
     
@@ -182,10 +199,13 @@ function cellComparable(cell) {
 }
 
 function setupTableTools(tableId) {
-  var table = document.querySelector('#' + tableId + ' table');
-  if (!table) return;
   var suffix = tableId.toUpperCase();
   var select = document.getElementById('filterColumn' + suffix);
+  var table = document.querySelector('#' + tableId + ' table');
+  if (!table) {
+    if (select) select.innerHTML = '<option value="">Choose a column…</option>';
+    return;
+  }
   var oldValue = select.value;
   var headers = Array.from(table.querySelectorAll('thead th[data-sort-column]'));
   select.innerHTML = '<option value="">Choose a column…</option>' + headers.map(function(header){
@@ -275,56 +295,109 @@ function updateSummaryCards(){
   }).join('');
 }
 
+function loanReceivedPrincipal(loan){
+  if (loan && loan.receivedPrincipal != null) return num(loan.receivedPrincipal);
+  return Object.values((loan && loan.inst) || {}).reduce(function(sum, cell){
+    return sum + (cell && cell.paid && !cell.estimated ? num(cell.pr) : 0);
+  }, 0);
+}
+
+function isLoanClosed(loan){
+  var lent = num(loan && loan.amountLent);
+  return lent > 0 && loanReceivedPrincipal(loan) >= lent - 1;
+}
+
+function getMonthsForLoans(loans){
+  var monthSet = {};
+  loans.forEach(function(loan){
+    Object.keys(loan.inst || {}).forEach(function(month){ monthSet[month] = true; });
+  });
+  return Object.keys(monthSet).map(Number).sort(function(a, b){ return a - b; });
+}
+
 function renderTable1(){
-  if (!LOANS.length) return;
-  var all = {};
-  MONTHS.forEach(function(k){ all[k] = {pr: 0}; });
-  
-  LOANS.forEach(function(l){ MONTHS.forEach(function(k){ var c = l.inst[k]; if(!c) return; all[k].pr += c.pr; }); });
-  var inv = LOANS.reduce(function(a,l){ return a + l.amountLent; }, 0);
-  
+  var w1 = document.getElementById("w1");
+  if (!LOANS.length) { w1.innerHTML = ""; setupTableTools('w1'); return; }
   var sortMode = document.getElementById("sortW1") ? document.getElementById("sortW1").value : "asc";
-  var sortedLoans = getSortedLoans(sortMode);
+  var openLoans = getSortedLoans(sortMode).filter(function(l){ return !isLoanClosed(l); });
+  if (!openLoans.length) {
+    w1.innerHTML = '<p class="mut" style="padding:14px 16px;margin:0;">No open loans found. All tracked loans have received their full principal.</p>';
+    setupTableTools('w1');
+    return;
+  }
+  var tableMonths = getMonthsForLoans(openLoans);
+  var all = {};
+  tableMonths.forEach(function(k){ all[k] = {pr: 0}; });
+  openLoans.forEach(function(l){ tableMonths.forEach(function(k){ var c = l.inst[k]; if(!c) return; all[k].pr += num(c.pr); }); });
+  var inv = openLoans.reduce(function(a,l){ return a + num(l.amountLent); }, 0);
+
+  var today = new Date();
+  var currentMonthKey = key(today.getFullYear(), today.getMonth());
 
   var h = '<table><thead><tr>' + sortableHeader('Loan ID', 0, 'l') + sortableHeader('Tenure', 1) + sortableHeader('Interest rate', 2) + sortableHeader('Repayment type', 3) + sortableHeader('Invested', 4) + sortableHeader('Disbursed on', 5);
-  MONTHS.forEach(function(k, index){ h += sortableHeader(label(k), 6 + index); });
-  h += '</tr></thead><tbody><tr class="tot"><td class="l">TOTAL (all)</td><td></td><td></td><td></td><td>' + fmt(inv) + '</td><td></td>';
-  MONTHS.forEach(function(k){ h += "<td>" + fmt(all[k].pr) + "</td>"; });
+  tableMonths.forEach(function(k, index){ h += sortableHeader(label(k), 6 + index); });
+  h += '</tr></thead><tbody><tr class="tot"><td class="l">TOTAL (open: ' + openLoans.length + ')</td><td></td><td></td><td></td><td>' + fmt(inv) + '</td><td></td>';
+  tableMonths.forEach(function(k){ h += "<td>" + fmt(all[k].pr) + "</td>"; });
   h += "</tr>";
-  sortedLoans.forEach(function(l){
+  openLoans.forEach(function(l){
+    var startKey = l.repaymentStartDate ? key(l.repaymentStartDate.y, l.repaymentStartDate.m) : null;
     h += '<tr><td class="l">' + l.loanId + '</td><td>' + l.tenure + '</td><td>' + (Number.isFinite(Number(l.interestRate)) ? fmt(Number(l.interestRate)) + "%" : "—") + '</td><td>' + (l.repaymentType || "") + '</td><td>' + fmt(l.amountLent) + '</td><td>' + (l.disbursedDate ? l.disbursedDate.d + " " + MN[l.disbursedDate.m] + " " + l.disbursedDate.y : "") + '</td>';
-    MONTHS.forEach(function(k){ var x = l.inst[k]; h += x ? (x.paid ? '<td class="ok">✓ ' + fmt(x.pr) + "</td>" : "<td>" + fmt(x.pr) + "</td>") : '<td class="mut">–</td>'; });
+    tableMonths.forEach(function(k){
+      var x = l.inst[k];
+      if (!x) { h += '<td class="mut">–</td>'; return; }
+      var paidDt = x.dt || x.actualDate;
+      var prVal = num(x.pr);
+      var isPreStartInterestOnly = !!(x.paid && prVal < 0.005 && startKey != null && k < startKey);
+      var hasPaidPrincipal = !!(x.paid && prVal >= 0.005);
+      var paidByMonthEnd = hasPaidPrincipal && (!paidDt || key(paidDt.y, paidDt.m) <= k);
+      var paidLate = hasPaidPrincipal && paidDt && key(paidDt.y, paidDt.m) > k;
+      var isOverdue = !isPreStartInterestOnly && (paidLate || (!hasPaidPrincipal && k < currentMonthKey));
+      if (paidByMonthEnd) {
+        h += '<td class="cell-paid">✓ ' + fmt(prVal) + '</td>';
+      } else if (isOverdue) {
+        h += '<td class="cell-overdue">' + (x.paid ? '✓ ' : '') + fmt(prVal) + '</td>';
+      } else {
+        h += '<td>' + (x.paid ? '✓ ' : '') + fmt(prVal) + '</td>';
+      }
+    });
     h += "</tr>";
   });
-  document.getElementById("w1").innerHTML = h + "</tbody></table>";
+  w1.innerHTML = h + "</tbody></table>";
   setupTableTools('w1');
 }
 
 function renderTable2(){
-  if (!LOANS.length) return;
+  var w2 = document.getElementById("w2");
+  if (!LOANS.length) { w2.innerHTML = ""; setupTableTools('w2'); return; }
+  var sortMode = document.getElementById("sortW2") ? document.getElementById("sortW2").value : "asc";
+  var closedLoans = getSortedLoans(sortMode).filter(isLoanClosed);
+  if (!closedLoans.length) {
+    w2.innerHTML = '<p class="mut" style="padding:14px 16px;margin:0;">No closed loans yet. Loans appear here once their full principal is received.</p>';
+    setupTableTools('w2');
+    return;
+  }
+  var tableMonths = getMonthsForLoans(closedLoans);
   var all = {}, F = ["pay","fee","bank","pr","int","net"];
-  MONTHS.forEach(function(k){ all[k] = {}; F.forEach(function(f){ all[k][f] = 0; }); });
-  LOANS.forEach(function(l){ MONTHS.forEach(function(k){ var c = l.inst[k]; if(!c) return;
+  tableMonths.forEach(function(k){ all[k] = {}; F.forEach(function(f){ all[k][f] = 0; }); });
+  closedLoans.forEach(function(l){ tableMonths.forEach(function(k){ var c = l.inst[k]; if(!c) return;
     F.forEach(function(f){ all[k][f] += f === "int" ? (c.int == null ? num(c.pay) - num(c.pr) : num(c.int)) : num(c[f]); });
   }); });
-  var inv = LOANS.reduce(function(a,l){ return a + l.amountLent; }, 0);
+  var inv = closedLoans.reduce(function(a,l){ return a + num(l.amountLent); }, 0);
   var sub = ["In bank","Platform fee","Principal","Interest received","Net profit"], fl = ["bank","fee","pr","int","net"];
-  var sortMode = document.getElementById("sortW2") ? document.getElementById("sortW2").value : "asc";
-  var sortedLoans = getSortedLoans(sortMode);
 
   var h = '<table><thead><tr><th data-sort-column="0" class="l" rowspan="2">Loan ID</th><th data-sort-column="1" rowspan="2">Tenure</th><th data-sort-column="2" rowspan="2">Interest rate</th><th data-sort-column="3" rowspan="2">Repayment type</th><th data-sort-column="4" rowspan="2">Invested</th><th data-sort-column="5" rowspan="2">Disbursed on</th>';
-  MONTHS.forEach(function(k){ h += '<th colspan="5">' + label(k) + "</th>"; });
+  tableMonths.forEach(function(k){ h += '<th colspan="5">' + label(k) + "</th>"; });
   h += '</tr><tr class="h2">';
-  MONTHS.forEach(function(k, monthIndex){ sub.forEach(function(s, subIndex){ h += sortableHeader(label(k) + ' ' + s, 6 + monthIndex * sub.length + subIndex); }); });
-  h += '</tr></thead><tbody><tr class="tot"><td class="l">TOTAL (all)</td><td></td><td></td><td></td><td>' + fmt(inv) + "</td><td></td>";
-  MONTHS.forEach(function(k){ fl.forEach(function(f){ h += "<td>" + fmt(all[k][f]) + "</td>"; }); });
+  tableMonths.forEach(function(k, monthIndex){ sub.forEach(function(s, subIndex){ h += sortableHeader(label(k) + ' ' + s, 6 + monthIndex * sub.length + subIndex); }); });
+  h += '</tr></thead><tbody><tr class="tot"><td class="l">TOTAL (closed: ' + closedLoans.length + ')</td><td></td><td></td><td></td><td>' + fmt(inv) + "</td><td></td>";
+  tableMonths.forEach(function(k){ fl.forEach(function(f){ h += "<td>" + fmt(all[k][f]) + "</td>"; }); });
   h += "</tr>";
-  sortedLoans.forEach(function(l){
+  closedLoans.forEach(function(l){
     h += '<tr><td class="l">' + l.loanId + '</td><td>' + l.tenure + '</td><td>' + (Number.isFinite(Number(l.interestRate)) ? fmt(Number(l.interestRate)) + "%" : "—") + '</td><td>' + (l.repaymentType || "") + '</td><td>' + fmt(l.amountLent) + '</td><td>' + (l.disbursedDate ? l.disbursedDate.d + " " + MN[l.disbursedDate.m] + " " + l.disbursedDate.y : "") + '</td>';
-    MONTHS.forEach(function(k){ var x = l.inst[k]; fl.forEach(function(f){ if(!x){ h += '<td class="mut">-</td>'; return; } var value = f === "int" ? (x.int == null ? num(x.pay) - num(x.pr) : num(x.int)) : num(x[f]); h += '<td' + (x.paid ? ' class="ok"' : '') + '>' + fmt(value) + '</td>'; }); });
+    tableMonths.forEach(function(k){ var x = l.inst[k]; fl.forEach(function(f){ if(!x){ h += '<td class="mut">-</td>'; return; } var value = f === "int" ? (x.int == null ? num(x.pay) - num(x.pr) : num(x.int)) : num(x[f]); h += '<td' + (x.paid ? ' class="ok"' : '') + '>' + fmt(value) + '</td>'; }); });
     h += "</tr>";
   });
-  document.getElementById("w2").innerHTML = h + "</tbody></table>";
+  w2.innerHTML = h + "</tbody></table>";
   setupTableTools('w2');
 }
 
@@ -402,6 +475,13 @@ document.getElementById('btnRepaymentSubmit').addEventListener('click', async fu
   } finally { button.disabled = false; }
 });
 
+async function resolveRepaymentEventId(baseId, transactionId) {
+  if (!transactionId) return baseId;
+  var existing = await dbGet('repayments', baseId);
+  if (!existing || !existing.transactionId || existing.transactionId === transactionId) return baseId;
+  return baseId + '|' + transactionId;
+}
+
 async function importRepaymentRows(rows, filename) {
   var saved = 0;
   for (var i = 0; i < rows.length; i++) {
@@ -414,7 +494,7 @@ async function importRepaymentRows(rows, filename) {
     var principalRaw = pick(row, ['Principal Received (?)', 'Principal Received (₹)', 'Principal Received', 'Principal']);
     var totalRaw = pick(row, ['Total Received (?)', 'Total Received (₹)', 'Total Received', 'Total Amount Received (?)']);
     var interestRaw = pick(row, ['Interest Received (?)', 'Interest Received (₹)', 'Interest Received', 'Interest']);
-    var fee = num(pick(row, ['Platform Fee (?)', 'Platform Fee (₹)', 'Platform Fee']));
+    var fee = num(pick(row, ['Platform Fee (?)', 'Platform Fee (₹)', 'Platform Fee', 'Fee']));
     var principal = principalRaw == null || principalRaw === '' ? null : num(principalRaw);
     var total = totalRaw == null || totalRaw === '' ? null : num(totalRaw);
     var interest = interestRaw == null || interestRaw === '' ? null : num(interestRaw);
@@ -427,11 +507,14 @@ async function importRepaymentRows(rows, filename) {
     principal = principal == null ? 0 : principal;
     total = total == null ? principal + (interest || 0) : total;
     interest = interest == null ? total - principal : interest;
-    var id = [loanId, date.y, date.m + 1, date.d, principal, total, fee].join('|');
+    var transactionId = String(pick(row, ['Transaction ID / UTR', 'Transaction ID', 'UTR']) || '').trim() || null;
+    var baseId = [loanId, date.y, date.m + 1, date.d, principal, total, fee].join('|');
+    var id = await resolveRepaymentEventId(baseId, transactionId);
     await dbUpsert('repayments', {
       id: id, loanId: loanId, creditDate: date, principalReceived: principal,
       interestReceived: interest, totalReceived: total, platformFee: fee,
-      status: status || 'SUCCESS', source: 'uploaded_repayment_report', sourceFile: filename
+      transactionId: transactionId, status: status || 'SUCCESS',
+      source: 'uploaded_repayment_report', sourceFile: filename
     });
     saved++;
   }
@@ -443,6 +526,22 @@ async function importRepaymentRows(rows, filename) {
   return {saved: saved, updated: updated, unmatched: unmatched};
 }
 
+function buildMonthlyProjectionForLoan(loan) {
+  var p = num(loan && loan.amountLent), n = Math.round(num(loan && loan.tenure)), sd = loan && loan.repaymentStartDate;
+  if (!p || !n || !sd) return {};
+  var rawRate = num(loan && loan.interestRate);
+  var rate = rawRate > 0 && rawRate <= 1 ? rawRate : rawRate / 100;
+  var dd = loan && loan.disbursedDate;
+  var stub = dd ? Math.max(0, dayNum({y: sd.y, m: sd.m, d: sd.d || 1}) - dayNum(dd)) : 0;
+  var total = p * (1 + rate * (stub / 365 + (KN[n] || (n - 1)) / 12));
+  var principal = p / n, installment = total / n, fee = principal * (n > 3 ? 0.03 : 0.01);
+  var k0 = key(sd.y, sd.m), schedule = {};
+  for (var i = 0; i < n; i++) {
+    schedule[k0 + i] = {pr: principal, pay: installment, int: installment - principal, fee: fee, bank: installment - fee, net: installment - fee - principal, paid: false, estimated: true};
+  }
+  return schedule;
+}
+
 async function applyStoredRepayments() {
   var events = await dbGetAll('repayments');
   var loans = await dbGetAll('loans');
@@ -451,32 +550,27 @@ async function applyStoredRepayments() {
     var loanEvents = events.filter(function(event){ return String(event.loanId).toUpperCase() === String(loan.loanId).toUpperCase(); });
     if (!loanEvents.length) continue;
     loanEvents.sort(function(a,b){ return dayNum(a.creditDate) - dayNum(b.creditDate); });
-    var inst = Object.assign({}, loan.inst || {});
-    if (String(loan.repaymentType || '').toUpperCase() === 'DAILY') {
-      var byMonth = {};
-      loanEvents.forEach(function(payment){
-        var month = key(payment.creditDate.y, payment.creditDate.m);
-        var cell = byMonth[month] || {pr: 0, pay: 0, int: 0, fee: 0, paid: true, estimated: false};
-        cell.pr += num(payment.principalReceived);
-        cell.pay += num(payment.totalReceived);
-        cell.int += payment.interestReceived == null ? num(payment.totalReceived) - num(payment.principalReceived) : num(payment.interestReceived);
-        cell.fee += num(payment.platformFee);
-        cell.bank = cell.pay - cell.fee;
-        cell.net = cell.bank - cell.pr;
-        cell.dt = payment.creditDate;
-        byMonth[month] = cell;
-      });
-      Object.assign(inst, byMonth);
-    } else {
-      loanEvents.forEach(function(payment, index){
-        var start = loan.repaymentStartDate;
-        var month = start ? key(start.y, start.m) + index : key(payment.creditDate.y, payment.creditDate.m);
-        var principal = num(payment.principalReceived), total = num(payment.totalReceived), fee = num(payment.platformFee);
-        inst[month] = {pr: principal, pay: total, int: payment.interestReceived == null ? total - principal : num(payment.interestReceived), fee: fee, bank: total - fee, net: total - fee - principal, paid: true, estimated: false, dt: payment.creditDate};
-      });
-    }
+    var byMonth = {};
+    loanEvents.forEach(function(payment){
+      var month = key(payment.creditDate.y, payment.creditDate.m);
+      var cell = byMonth[month] || {pr: 0, pay: 0, int: 0, fee: 0, paid: true, estimated: false};
+      cell.pr += num(payment.principalReceived);
+      cell.pay += num(payment.totalReceived);
+      cell.int += payment.interestReceived == null ? num(payment.totalReceived) - num(payment.principalReceived) : num(payment.interestReceived);
+      cell.fee += num(payment.platformFee);
+      cell.bank = cell.pay - cell.fee;
+      cell.net = cell.bank - cell.pr;
+      cell.dt = payment.creditDate;
+      cell.actualDate = payment.creditDate;
+      byMonth[month] = cell;
+    });
+    var isDaily = String(loan.repaymentType || '').toUpperCase() === 'DAILY';
+    var baseProjection = (!isDaily && loan.amountLent && loan.tenure && loan.repaymentStartDate)
+      ? buildMonthlyProjectionForLoan(loan)
+      : Object.fromEntries(Object.entries(loan.inst || {}).filter(function(entry){ return entry[1] && (!entry[1].paid || entry[1].estimated); }));
+    var inst = Object.assign({}, baseProjection, byMonth);
     await dbUpsert('loans', {
-      ...loan, inst: inst, paidCount: Math.max(Number(loan.paidCount) || 0, loanEvents.length),
+      ...loan, inst: inst, paidCount: Object.keys(byMonth).length,
       receivedPrincipal: loanEvents.reduce(function(sum,event){ return sum + num(event.principalReceived); }, 0),
       receivedInterest: loanEvents.reduce(function(sum,event){ return sum + (event.interestReceived == null ? num(event.totalReceived) - num(event.principalReceived) : num(event.interestReceived)); }, 0),
       receivedTotal: loanEvents.reduce(function(sum,event){ return sum + num(event.totalReceived); }, 0),
@@ -509,8 +603,11 @@ async function reloadDashboardFromDB() {
   if (!LOANS.length) {
     message.style.display = "";
     message.textContent = "No loans are stored yet. Import an investment report or sync disbursement emails.";
+    updateSummaryCards();
     document.getElementById("w1").innerHTML = "";
     document.getElementById("w2").innerHTML = "";
+    setupTableTools('w1');
+    setupTableTools('w2');
     return LOANS;
   }
   message.style.display = "none";
@@ -521,24 +618,8 @@ async function reloadDashboardFromDB() {
 // Load existing stored data on startup and render matrix
 document.addEventListener("DOMContentLoaded", async () => {
     try {
-        const db = await openDB();
-        const storedLoans = await getAllFromStore(db, "loans");
-        if (storedLoans && storedLoans.length > 0) {
-            LOANS = storedLoans;
-            var set = {};
-            LOANS.forEach(function(l) {
-                if (l.inst) {
-                    Object.keys(l.inst).forEach(function(k) {
-                        set[k] = 1;
-                    });
-                }
-            });
-            MONTHS = Object.keys(set).map(Number).sort(function(a,b){ return a - b; });
-            if (MONTHS.length > 0 || LOANS.length > 0) {
-                document.getElementById("msg").style.display = "none";
-                renderMatrix();
-            }
-        }
+        await applyStoredRepayments();
+        await reloadDashboardFromDB();
     } catch (err) {
         console.error("Error loading data from IndexedDB on startup:", err);
     }

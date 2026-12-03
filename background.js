@@ -1,6 +1,9 @@
 // Gmail ingestion for LenDenClub wallet, order, disbursement, and repayment mail.
 importScripts('lib/xlsx.full.min.js');
 
+// Open the full dashboard when the toolbar icon is clicked.
+chrome.action.onClicked.addListener(() => chrome.runtime.openOptionsPage());
+
 const DB_NAME = 'LendenTrackerDB';
 const DB_VERSION = 2;
 const norm = value => String(value ?? '').normalize('NFKD').toLowerCase().replace(/[^a-z0-9]/g, '');
@@ -131,26 +134,42 @@ function decodeBase64Url(input, asBytes = false) {
 
 function headerValue(headers, wanted) {
   const header = (headers || []).find(item => item.name.toLowerCase() === wanted.toLowerCase());
-  if (!header) return '';
-  try { return decodeURIComponent(escape(header.value)); } catch (_) { return header.value || ''; }
+  return header ? (header.value || '') : '';
 }
 
 function walkParts(parts, found = []) {
   for (const part of parts || []) {
-    if (part.filename && part.body?.attachmentId) found.push({ filename: part.filename, attachmentId: part.body.attachmentId });
+    if (part.filename && (part.body?.attachmentId || part.body?.data)) {
+      found.push({ filename: part.filename, attachmentId: part.body.attachmentId || null, data: part.body.data || null });
+    }
     if (part.parts) walkParts(part.parts, found);
   }
   return found;
 }
 
+function stripHtml(html) {
+  return String(html || '')
+    .replace(/<style[\s\S]*?<\/style>/gi, ' ')
+    .replace(/<script[\s\S]*?<\/script>/gi, ' ')
+    .replace(/<[^>]+>/g, ' ')
+    .replace(/&nbsp;/gi, ' ')
+    .replace(/&amp;/gi, '&')
+    .replace(/&#8377;|&\#x20b9;/gi, '₹')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
 function collectBody(payload) {
-  const texts = [];
+  const plainTexts = [];
+  const htmlTexts = [];
   const visit = part => {
-    if (part.mimeType === 'text/plain' && part.body?.data) texts.push(decodeBase64Url(part.body.data));
+    if (part.mimeType === 'text/plain' && part.body?.data) plainTexts.push(decodeBase64Url(part.body.data));
+    else if (part.mimeType === 'text/html' && part.body?.data) htmlTexts.push(stripHtml(decodeBase64Url(part.body.data)));
     for (const child of part.parts || []) visit(child);
   };
   visit(payload || {});
-  return texts.join('\n').replace(/\s+/g, ' ').trim();
+  const chosen = plainTexts.length ? plainTexts : htmlTexts;
+  return chosen.join('\n').replace(/\s+/g, ' ').trim();
 }
 
 function parseMoney(value) {
@@ -166,27 +185,60 @@ function parsePositiveNumber(value) {
   return parsed != null && parsed > 0 ? parsed : null;
 }
 
+const MONTH_SHORT = ['jan', 'feb', 'mar', 'apr', 'may', 'jun', 'jul', 'aug', 'sep', 'oct', 'nov', 'dec'];
+const MONTH_FULL = ['january', 'february', 'march', 'april', 'may', 'june', 'july', 'august', 'september', 'october', 'november', 'december'];
+function expandYear(y) { return y < 100 ? 2000 + y : y; }
+function monthIndex(token) {
+  const t = String(token || '').toLowerCase().replace(/\.$/, '');
+  const shortIdx = MONTH_SHORT.indexOf(t);
+  if (shortIdx >= 0) return shortIdx;
+  if (t === 'sept') return 8;
+  return MONTH_FULL.indexOf(t);
+}
+
 function parseDate(value) {
   if (value == null || value === '') return null;
   if (value instanceof Date) return Number.isNaN(value.getTime()) ? null : { y: value.getFullYear(), m: value.getMonth(), d: value.getDate() };
   if (typeof value === 'number' && typeof XLSX !== 'undefined') {
+    if (!Number.isFinite(value)) return null;
     const d = XLSX.SSF.parse_date_code(value);
-    return d ? { y: d.y, m: d.m - 1, d: d.d } : null;
+    return d ? validDate(d.y, d.m - 1, d.d) : null;
   }
   const s = String(value).trim();
-  let match = s.match(/^(\d{4})-(\d{1,2})-(\d{1,2})/); // ISO subject date: YYYY-MM-DD
+  if (!s) return null;
+  let match = s.match(/^(\d{4})[\/\-.](\d{1,2})[\/\-.](\d{1,2})(?:[T\s].*)?$/);
   if (match) return validDate(+match[1], +match[2] - 1, +match[3]);
-  match = s.match(/^(\d{1,2})[\/.-](\d{1,2})[\/.-](\d{2,4})/); // LenDen report dates: DD/MM/YYYY
+  match = s.match(/^(\d{1,2})[\/\-.](\d{1,2})[\/\-.](\d{2,4})(?:[\s,T].*)?$/);
   if (match) {
-    let year = +match[3];
-    if (year < 100) year += 2000;
-    return validDate(year, +match[2] - 1, +match[1]);
+    const year = expandYear(+match[3]);
+    return validDate(year, +match[2] - 1, +match[1]) || validDate(year, +match[1] - 1, +match[2]);
   }
-  const d = new Date(s);
-  return Number.isNaN(d.getTime()) ? null : { y: d.getFullYear(), m: d.getMonth(), d: d.getDate() };
+  match = s.match(/^(\d{1,2})(?:st|nd|rd|th)?[\s,\/\-.]+([a-z]+\.?)[\s,\/\-.]+(\d{2,4})(?:[\s,T].*)?$/i);
+  if (match) {
+    const m = monthIndex(match[2]);
+    if (m >= 0) return validDate(expandYear(+match[3]), m, +match[1]);
+  }
+  match = s.match(/^([a-z]+\.?)[\s,\/\-.]+(\d{1,2})(?:st|nd|rd|th)?[\s,\/\-.]+(\d{2,4})(?:[\s,T].*)?$/i);
+  if (match) {
+    const m = monthIndex(match[1]);
+    if (m >= 0) return validDate(expandYear(+match[3]), m, +match[2]);
+  }
+  match = s.match(/^(\d{4})[\s,\/\-.]+([a-z]+\.?)[\s,\/\-.]+(\d{1,2})(?:st|nd|rd|th)?(?:[\s,T].*)?$/i);
+  if (match) {
+    const m = monthIndex(match[2]);
+    if (m >= 0) return validDate(+match[1], m, +match[3]);
+  }
+  match = s.match(/^(\d{4})(\d{2})(\d{2})$/);
+  if (match) return validDate(+match[1], +match[2] - 1, +match[3]);
+  if (!/^\d+$/.test(s)) {
+    const d = new Date(s);
+    if (!Number.isNaN(d.getTime())) return { y: d.getFullYear(), m: d.getMonth(), d: d.getDate() };
+  }
+  return null;
 }
 
 function validDate(y, m, d) {
+  if (!Number.isInteger(y) || !Number.isInteger(m) || !Number.isInteger(d)) return null;
   const date = new Date(y, m, d);
   return date.getFullYear() === y && date.getMonth() === m && date.getDate() === d ? { y, m, d } : null;
 }
@@ -196,7 +248,7 @@ function findHeaderRow(matrix, requiredHeader) {
 }
 
 function matrixToRows(matrix, headerIndex) {
-  const headers = (matrix[headerIndex] || []).map(cell => String(cell ?? '').trim());
+  const headers = (matrix[headerIndex] || []).map(cell => String(cell ?? '').replace(/\s+/g, ' ').trim());
   return matrix.slice(headerIndex + 1).filter(row => row && row.some(cell => cell != null && cell !== '')).map(row => {
     const result = {};
     headers.forEach((header, index) => { if (header) result[header] = row[index] ?? null; });
@@ -259,7 +311,7 @@ function classifyEmail(subject, attachments) {
   if (s.includes('creditedtoyourlendenclubaccount') || (s.includes('credited') && s.includes('account'))) return 'wallet-credit';
   if (s.includes('investmentorder') && (s.includes('created') || s.includes('successfullycreated'))) return 'order-created';
   if (s.includes('confirmationofsuccessfulmanuallending') || s.includes('successfulmanuallending')) return 'disbursement';
-  if (s.includes('repaymentreport') || attachments.some(file => /^repayment_report.*\.(xlsx|xls|csv)$/i.test(file.filename))) return 'repayment-report';
+  if (s.includes('repaymentreport') || attachments.some(file => /repayment_report.*\.(xlsx|xls|csv)$/i.test(file.filename))) return 'repayment-report';
   return 'unknown';
 }
 
@@ -307,10 +359,11 @@ async function parseAndStoreEmail(message, token) {
     const dateMatch = subject.match(/(\d{4}-\d{1,2}-\d{1,2})/);
     const disbursedDate = dateMatch ? parseDate(dateMatch[1]) : null;
     if (!disbursedDate) throw new Error('Disbursement subject did not contain the expected YYYY-MM-DD date');
-    const loanAttachments = attachments.filter(file => /^bulk_lending_details_\d+\.(xlsx|xls|csv)$/i.test(file.filename));
+    let loanAttachments = attachments.filter(file => /^bulk_lending_details_([A-Za-z0-9-]+)\.(xlsx|xls|csv)$/i.test(file.filename));
+    if (!loanAttachments.length) loanAttachments = attachments.filter(file => /\.(xlsx|xls|csv)$/i.test(file.filename));
     if (!loanAttachments.length) throw new Error('Disbursement email had no bulk_lending_details_<orderId> spreadsheet');
     for (const attachment of loanAttachments) {
-      const orderId = attachment.filename.match(/^bulk_lending_details_(\d+)\./i)?.[1];
+      const orderId = attachment.filename.match(/bulk_lending_details_([A-Za-z0-9-]+)\./i)?.[1] || 'UNKNOWN';
       try {
         const count = await processDisbursementAttachment(message.id, attachment, token, orderId, disbursedDate);
         if (!count) console.warn(`[LenDen sync] No valid loan rows in ${attachment.filename}`);
@@ -323,7 +376,8 @@ async function parseAndStoreEmail(message, token) {
   }
 
   if (type === 'repayment-report') {
-    const reports = attachments.filter(file => /^repayment_report.*\.(xlsx|xls|csv)$/i.test(file.filename));
+    let reports = attachments.filter(file => /repayment_report.*\.(xlsx|xls|csv)$/i.test(file.filename));
+    if (!reports.length) reports = attachments.filter(file => /\.(xlsx|xls|csv)$/i.test(file.filename));
     if (!reports.length) throw new Error('Repayment email did not include Repayment_Report attachment');
     for (const report of reports) {
       try { await processRepaymentAttachment(message.id, report, token); }
@@ -338,11 +392,15 @@ async function parseAndStoreEmail(message, token) {
 }
 
 async function downloadAttachment(messageId, attachment, token) {
-  const response = await fetch(`https://gmail.googleapis.com/gmail/v1/users/me/messages/${messageId}/attachments/${attachment.attachmentId}`, { headers: { Authorization: `Bearer ${token}` } });
-  if (!response.ok) throw new Error(`Attachment download failed (${response.status})`);
-  const result = await response.json();
-  if (!result.data) throw new Error('Attachment response had no file data');
-  const bytes = decodeBase64Url(result.data, true);
+  let base64Data = attachment.data;
+  if (!base64Data) {
+    const response = await fetch(`https://gmail.googleapis.com/gmail/v1/users/me/messages/${messageId}/attachments/${attachment.attachmentId}`, { headers: { Authorization: `Bearer ${token}` } });
+    if (!response.ok) throw new Error(`Attachment download failed (${response.status})`);
+    const result = await response.json();
+    base64Data = result.data;
+  }
+  if (!base64Data) throw new Error('Attachment response had no file data');
+  const bytes = decodeBase64Url(base64Data, true);
   return XLSX.read(bytes, { type: 'array', cellDates: true });
 }
 
@@ -387,7 +445,7 @@ async function processDisbursementAttachment(messageId, attachment, token, order
     const projection = repaymentType === 'MONTHLY' ? buildMonthlyProjection(amount, tenure, ratePercent, disbursedDate, startDate) : {};
     const actualInstallments = Object.fromEntries(Object.entries(existing?.inst || {}).filter(([, item]) => item?.paid && !item.estimated));
     const inst = { ...projection, ...actualInstallments };
-    const loan = {
+    let loan = {
       ...(existing || {}), loanId, orderId, amountLent: amount, disbursedAmount: amount, tenure,
       interestRate: ratePercent, repaymentType, disbursedDate, repaymentStartDate: startDate,
       status: existing?.status || 'ACTIVE', paidCount: existing?.paidCount || 0,
@@ -395,6 +453,8 @@ async function processDisbursementAttachment(messageId, attachment, token, order
       scheduleBasis: repaymentType === 'MONTHLY' ? (existing?.scheduleBasis || 'estimated_projection') : 'daily_projection_not_available',
       source: `email_attachment_${attachment.filename}`, sourceMessageId: messageId, updatedAt: new Date().toISOString()
     };
+    const storedEvents = await dbGetAllByIndex('repayments', 'loanId', loanId);
+    if (storedEvents.length) loan = applyRepaymentsToLoan(loan, storedEvents);
     await dbUpsert('loans', loan);
     saved++;
   }
@@ -410,10 +470,64 @@ async function processDisbursementAttachment(messageId, attachment, token, order
   return saved;
 }
 
+function buildMonthlyActualsByMonth(events) {
+  const byMonth = {};
+  for (const payment of events) {
+    const installmentKey = dateKey(payment.creditDate);
+    const cell = byMonth[installmentKey] || { pr: 0, pay: 0, int: 0, fee: 0, paid: true, estimated: false };
+    const pr = Number(payment.principalReceived) || 0;
+    const pay = Number(payment.totalReceived) || 0;
+    const fee = Number(payment.platformFee) || 0;
+    const interest = payment.interestReceived == null ? (pay - pr) : (Number(payment.interestReceived) || 0);
+    cell.pr += pr;
+    cell.pay += pay;
+    cell.int += interest;
+    cell.fee += fee;
+    cell.bank = cell.pay - cell.fee;
+    cell.net = cell.bank - cell.pr;
+    cell.dt = payment.creditDate;
+    cell.actualDate = payment.creditDate;
+    byMonth[installmentKey] = cell;
+  }
+  return byMonth;
+}
+
+function applyRepaymentsToLoan(loan, events) {
+  const sorted = [...events].sort((a, b) => dateOrdinal(a.creditDate) - dateOrdinal(b.creditDate));
+  const byMonth = buildMonthlyActualsByMonth(sorted);
+  const baseProjection = (loan.repaymentType !== 'DAILY' && loan.amountLent && loan.tenure && loan.disbursedDate && loan.repaymentStartDate)
+    ? buildMonthlyProjection(loan.amountLent, loan.tenure, loan.interestRate || 0, loan.disbursedDate, loan.repaymentStartDate)
+    : Object.fromEntries(Object.entries(loan.inst || {}).filter(([, item]) => item && (!item.paid || item.estimated)));
+  const schedule = { ...baseProjection, ...byMonth };
+  const receivedPrincipal = sorted.reduce((sum, e) => sum + (Number(e.principalReceived) || 0), 0);
+  const receivedInterest = sorted.reduce((sum, e) => sum + (e.interestReceived == null ? ((Number(e.totalReceived) || 0) - (Number(e.principalReceived) || 0)) : (Number(e.interestReceived) || 0)), 0);
+  const receivedTotal = sorted.reduce((sum, e) => sum + (Number(e.totalReceived) || 0), 0);
+  const receivedFees = sorted.reduce((sum, e) => sum + (Number(e.platformFee) || 0), 0);
+  return {
+    ...loan,
+    inst: schedule,
+    repayments: sorted,
+    paidCount: Object.keys(byMonth).length,
+    receivedPrincipal,
+    receivedInterest,
+    receivedTotal,
+    receivedFees,
+    updatedAt: new Date().toISOString()
+  };
+}
+
+async function resolveRepaymentEventId(baseId, transactionId) {
+  if (!transactionId) return baseId;
+  const existing = await dbGet('repayments', baseId);
+  if (!existing || !existing.transactionId || existing.transactionId === transactionId) return baseId;
+  return `${baseId}|${transactionId}`;
+}
+
 async function processRepaymentAttachment(messageId, attachment, token) {
   const workbook = await downloadAttachment(messageId, attachment, token);
   const rows = readSheetRows(workbook, 'Loan ID');
   let saved = 0;
+  const touchedLoanIds = new Set();
   for (const [index, row] of rows.entries()) {
     const loanId = String(pick(row, ['Loan ID']) ?? '').trim().toUpperCase();
     if (!loanId || norm(loanId) === 'loanid') continue;
@@ -423,59 +537,40 @@ async function processRepaymentAttachment(messageId, attachment, token) {
       continue;
     }
     const creditDate = parseDate(pick(row, ['Credit Date', 'Repayment Date', 'Payment Date', 'Date']));
-    const principal = parseMoney(pick(row, ['Principal Received (₹)', 'Principal Received (?)', 'Principal Received', 'Principal']));
-    const total = parseMoney(pick(row, ['Total Received (₹)', 'Total Received (?)', 'Total Received', 'Total Amount Received']));
-    const fee = parseMoney(pick(row, ['Platform Fee (₹)', 'Platform Fee (?)', 'Platform Fee', 'Fee']));
-    if (!creditDate || (principal == null && total == null && fee == null)) {
+    let principal = parseMoney(pick(row, ['Principal Received (₹)', 'Principal Received (?)', 'Principal Received', 'Principal']));
+    let total = parseMoney(pick(row, ['Total Received (₹)', 'Total Received (?)', 'Total Received', 'Total Amount Received']));
+    let interest = parseMoney(pick(row, ['Interest Received (₹)', 'Interest Received (?)', 'Interest Received', 'Interest']));
+    const fee = parseMoney(pick(row, ['Platform Fee (₹)', 'Platform Fee (?)', 'Platform Fee', 'Fee'])) ?? 0;
+    if (total == null && principal != null && interest != null) total = principal + interest;
+    if (interest == null && total != null && principal != null) interest = total - principal;
+    if (!creditDate || (principal == null && total == null && interest == null)) {
       console.warn(`[LenDen sync] Skipping repayment row with missing date or payment values.`, { loanId, filename: attachment.filename, row });
       continue;
     }
+    principal = principal ?? 0;
+    total = total ?? (principal + (interest ?? 0));
+    interest = interest ?? (total - principal);
+    const transactionId = String(pick(row, ['Transaction ID / UTR', 'Transaction ID', 'UTR']) ?? '').trim() || null;
+    const baseId = [loanId, creditDate.y, creditDate.m + 1, creditDate.d, principal, total, fee].join('|');
+    const id = await resolveRepaymentEventId(baseId, transactionId);
     const event = {
-      loanId, creditDate, principalReceived: principal ?? 0, totalReceived: total ?? principal ?? 0, platformFee: fee ?? 0,
-      status: status || 'SUCCESS', sourceMessageId: messageId, sourceAttachment: attachment.filename, rowNumber: index + 2
+      id, loanId, creditDate, principalReceived: principal, interestReceived: interest, totalReceived: total, platformFee: fee,
+      transactionId, status: status || 'SUCCESS', sourceMessageId: messageId, sourceAttachment: attachment.filename, rowNumber: index + 2
     };
-    event.id = [loanId, creditDate.y, creditDate.m + 1, creditDate.d, event.principalReceived, event.totalReceived, event.platformFee].join('|');
     await dbUpsert('repayments', event);
+    touchedLoanIds.add(loanId);
+    saved++;
+  }
+  for (const loanId of touchedLoanIds) {
     const loan = await dbGet('loans', loanId);
     if (!loan) {
       console.warn(`[LenDen sync] Repayment saved, but its loan is not in the portfolio yet.`, { loanId, filename: attachment.filename });
-      saved++;
       continue;
     }
     const events = await dbGetAllByIndex('repayments', 'loanId', loanId);
-    const sorted = events.sort((a, b) => dateOrdinal(a.creditDate) - dateOrdinal(b.creditDate));
-    const schedule = { ...(loan.inst || {}) };
-    const start = loan.repaymentStartDate;
-    if (loan.repaymentType === 'DAILY') {
-      const monthlyActuals = {};
-      for (const payment of sorted) {
-        const installmentKey = dateKey(payment.creditDate);
-        const total = monthlyActuals[installmentKey] || { pr: 0, pay: 0, fee: 0, paid: true, estimated: false };
-        total.pr += payment.principalReceived;
-        total.pay += payment.totalReceived;
-        total.fee += payment.platformFee;
-        total.bank = total.pay - total.fee;
-        total.net = total.bank - total.pr;
-        total.actualDate = payment.creditDate;
-        monthlyActuals[installmentKey] = total;
-      }
-      Object.assign(schedule, monthlyActuals);
-    } else if (start) {
-      sorted.forEach((payment, paymentIndex) => {
-        const installmentKey = dateKey(plusMonths(start, paymentIndex));
-        const previous = schedule[installmentKey] || {};
-        schedule[installmentKey] = {
-          ...previous, pr: payment.principalReceived, pay: payment.totalReceived, fee: payment.platformFee,
-          bank: payment.totalReceived - payment.platformFee, net: payment.totalReceived - payment.platformFee - payment.principalReceived,
-          paid: true, actualDate: payment.creditDate, estimated: false
-        };
-      });
-    }
-    await dbUpsert('loans', {
-      ...loan, inst: schedule, repayments: sorted, paidCount: Math.min(loan.tenure || sorted.length, sorted.length),
-      updatedAt: new Date().toISOString(), repaymentReportMessageId: messageId
-    });
-    saved++;
+    const updatedLoan = applyRepaymentsToLoan(loan, events);
+    updatedLoan.repaymentReportMessageId = messageId;
+    await dbUpsert('loans', updatedLoan);
   }
   console.log(`[LenDen sync] Saved ${saved} repayment rows from ${attachment.filename}`);
 }
